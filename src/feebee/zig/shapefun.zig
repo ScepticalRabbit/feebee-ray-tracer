@@ -18,6 +18,12 @@ pub const FaceJacobian = struct {
     d_eta: Vec3F,
 };
 
+pub const SurfaceEval = struct {
+    point: Vec3F,
+    d_xi: Vec3F,
+    d_eta: Vec3F,
+};
+
 // --------------------------------------------------------------------------------------
 // Public Entry-Point Functions
 // --------------------------------------------------------------------------------------
@@ -46,6 +52,34 @@ pub fn shapeWeights(comptime N: usize, xi: F, eta: F) [N]F {
     var d_n_d_eta: [N]F = undefined;
     shapeFunc(N, xi, eta, &shape_vals, &d_n_d_xi, &d_n_d_eta);
     return shape_vals;
+}
+
+pub inline fn evalSurfAndJacobian(
+    comptime N: usize,
+    xi: F,
+    eta: F,
+    node_coords: *const [N]Vec3F,
+) SurfaceEval {
+    var shape_vals: [N]F = undefined;
+    var d_n_d_xi: [N]F = undefined;
+    var d_n_d_eta: [N]F = undefined;
+    shapeFunc(N, xi, eta, &shape_vals, &d_n_d_xi, &d_n_d_eta);
+
+    var surf_pt = Vec3F.initZeros();
+    var d_xi = Vec3F.initZeros();
+    var d_eta = Vec3F.initZeros();
+    for (0..N) |ii| {
+        const node_pt = node_coords[ii];
+        surf_pt = surf_pt.add(node_pt.mulScal(shape_vals[ii]));
+        d_xi = d_xi.add(node_pt.mulScal(d_n_d_xi[ii]));
+        d_eta = d_eta.add(node_pt.mulScal(d_n_d_eta[ii]));
+    }
+
+    return .{
+        .point = surf_pt,
+        .d_xi = d_xi,
+        .d_eta = d_eta,
+    };
 }
 
 pub fn faceJacobian(

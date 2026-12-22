@@ -355,6 +355,7 @@ pub fn intersectCurvedElem(
 
     const diagonal = findElementDiagonal(N, &nodes);
     const res_tol = @max(eps_res_rel * diagonal, eps_res_abs);
+    const res_tol_sq = res_tol * res_tol;
 
     const guess = computeInitialGuess(N, ray, basis, &nodes, diagonal);
     if (!guess.valid) {
@@ -369,17 +370,16 @@ pub fn intersectCurvedElem(
     var converged = false;
 
     for (0..newton_iter_max) |_| {
-        const surf_pt = evaluateSurface(N, gh.vec[0], gh.vec[1], &nodes);
-        const jac = shapefun.faceJacobian(N, gh.vec[0], gh.vec[1], &nodes);
-        const resid = ray.origin.add(ray.direction.mulScal(t_val)).sub(surf_pt);
+        const eval = shapefun.evalSurfAndJacobian(N, gh.vec[0], gh.vec[1], &nodes);
+        const resid = ray.origin.add(ray.direction.mulScal(t_val)).sub(eval.point);
 
-        if (ray_mod.vec3Norm(resid) < res_tol) {
+        if (ray_mod.vec3NormSq(resid) < res_tol_sq) {
             if (boundaryCheck(N, gh)) {
                 if (t_val < min_t and t_val > eps_t_min and
                     t_val >= ray.t_min and t_val <= ray.t_max)
                 {
                     min_t = t_val;
-                    out_normal = ray_mod.vec3Cross(jac.d_xi, jac.d_eta);
+                    out_normal = ray_mod.vec3Cross(eval.d_xi, eval.d_eta);
                     out_gh = gh;
                     converged = true;
                 }
@@ -388,8 +388,8 @@ pub fn intersectCurvedElem(
         }
 
         const col0 = ray.direction;
-        const col1 = ray_mod.vec3Negate(jac.d_xi);
-        const col2 = ray_mod.vec3Negate(jac.d_eta);
+        const col1 = ray_mod.vec3Negate(eval.d_xi);
+        const col2 = ray_mod.vec3Negate(eval.d_eta);
         const neg_resid = ray_mod.vec3Negate(resid);
 
         const delta = solveLinear3x3Cols(col0, col1, col2, neg_resid) orelse break;

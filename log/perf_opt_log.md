@@ -237,3 +237,32 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.8239 | **0.8218** | **1.00×** | 1.03× | 1.0725 | **1.31× faster** | 0.64 |
 
 - **Analysis:** Even on single-layer unoccluded plates, hoisting `overwriteHitElem`, `rayAtT`, and `HitRecord` writes out of `intersectBlasKernel` trims live registers inside the traversal loop, delivering `+9%` on 100k `tri3` (`4.23 M/s`) and bringing total 100k-element time to within **4–7% of Blender Cycles + Embree SIMD** (`1.04×–1.07×`), while running **1.44×–2.51× faster than C++ Feebee** across all 5 element types!
+
+### Opt 7 — Fused `evalSurfAndJacobian` & Squared Residual Check in Newton (`shapefun.zig`, `intersect.zig`)
+
+- **Change:** Added `shapefun.evalSurfAndJacobian` to evaluate shape weights, surface point, and `d_xi`/`d_eta` Jacobian in a single `shapeFunc` call and single loop over `nodes` per Newton iteration (eliminating a duplicate `shapeFunc` call and second node loop). Replaced `vec3Norm(resid) < res_tol` with `vec3NormSq(resid) < res_tol_sq` to eliminate per-iteration `@sqrt`.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — clean `1.04×–1.08×` single-step speedup across all curved-element Newton workloads (`TRI6`, `QUAD8`, `QUAD9`).
+
+#### Curved-Element Workloads (vs C++ Feebee 1T)
+
+| Workload | Opt 6 (s) | Opt 7 (s) | Step Gain | Cumul. vs Step 0 | C++ 1T (s) | Zig vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G3** `tri6_geom_1e5` (rend / tot) | 0.4454 / 0.4812 | **0.4385 / 0.4746** | **1.02×** | **1.27×** (rend) | 0.7384 (tot) | **1.56× faster** | **1.49** |
+| **G4** `quad8_geom_1e5` (rend / tot) | 0.4764 / 0.5192 | **0.4447 / 0.4917** | **1.07×** | **1.31×** (rend) | 0.7480 (tot) | **1.52× faster** | **1.47** |
+| **G5** `quad9_geom_1e5` (rend / tot) | 0.4865 / 0.5310 | **0.4616 / 0.5067** | **1.05×** | **1.29×** (rend) | 0.7696 (tot) | **1.52× faster** | **1.42** |
+| **B4** `tri6_cube_256_4spp` | 0.1745 | **0.1675** | **1.04×** | **1.05×** | 0.2514 | **1.50× faster** | **1.56** |
+| **B5** `quad8_cube_256_4spp` | 0.2335 | **0.2171** | **1.08×** | **1.11×** | 0.3009 | **1.39× faster** | **1.21** |
+| **B6** `quad9_cube_256_4spp` | 0.2354 | **0.2223** | **1.06×** | **1.08×** | 0.3087 | **1.39× faster** | **1.18** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.8218 | **0.7721** | **1.06×** | **1.10×** | 1.0725 | **1.39× faster** | **0.68** |
+
+#### Blender-Comparable Planar Workloads (Sanity Check vs Blender 5.1.2 Cycles CPU, 1T)
+
+| Workload | Opt 7 (s) | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | **0.0962** | 0.1405 (0.1377 rend) | **1.46× faster** | **10.90** |
+| **B2** `tri3_plate_512_16spp` (tot) | **0.3760** | 0.5471 (0.5414 rend) | **1.46× faster** | **11.15** |
+| **G1** `tri3_geom_1e5` (rend / tot) | **0.1530 / 0.1837** | 0.1396 / 0.1723 | 1.10× / 1.07× slower | **4.28** |
+| **G2** `quad4_geom_1e5` (rend / tot) | **0.1714 / 0.2077** | 0.1469 / 0.2021 | 1.17× / 1.03× slower | **3.82** |
+
+- **Analysis:** Eliminating the redundant second `shapeFunc` evaluation, second node loop, and per-iteration `@sqrt` directly accelerates the Newton-Raphson inner loop on `QUAD8` (`+7–8%`), `QUAD9` (`+5–6%`), `TRI6` (`+2–4%`), and multi-bounce diffuse `QUAD8` (`+6%`), pushing all 100k-element curved meshes to **1.52×–1.56× faster than C++ Feebee**.
