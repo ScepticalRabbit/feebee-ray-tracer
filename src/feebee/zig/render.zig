@@ -188,7 +188,15 @@ pub fn renderImageSingleThread(
     var ray_stack: materials.RayStack = undefined;
 
     for (0..height) |jj| {
+        const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
+        const row_origin = camera.pixel_00_center.add(
+            camera.pixel_spacing_y.mulScal(row_y),
+        );
         for (0..width) |ii| {
+            const col_x: F = @as(F, @floatFromInt(ii)) - 0.5;
+            const px_origin = row_origin.add(
+                camera.pixel_spacing_x.mulScal(col_x),
+            );
             var pixel_color = Vec3F.initZeros();
             const px_scramble = sobol.pixelScramble(@intCast(ii), @intCast(jj));
             var samples_taken: usize = 0;
@@ -201,11 +209,9 @@ pub fn renderImageSingleThread(
                     .scramble = px_scramble,
                 };
                 const jitter = sampler.pixelJitter();
-                const off_x: F = @as(F, @floatFromInt(ii)) + (jitter[0] - 0.5);
-                const off_y: F = @as(F, @floatFromInt(jj)) + (jitter[1] - 0.5);
-                const pixel_sample = camera.pixel_00_center
-                    .add(camera.pixel_spacing_x.mulScal(off_x))
-                    .add(camera.pixel_spacing_y.mulScal(off_y));
+                const pixel_sample = px_origin
+                    .add(camera.pixel_spacing_x.mulScal(jitter[0]))
+                    .add(camera.pixel_spacing_y.mulScal(jitter[1]));
 
                 const primary_ray = if (is_thin_lens)
                     ray_mod.primaryRayThinLens(

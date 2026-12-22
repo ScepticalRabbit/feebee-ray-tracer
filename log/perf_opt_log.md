@@ -283,3 +283,23 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.7721 | **0.7334** | **1.05×** | **1.15×** | 1.0725 | **1.46× faster** | **0.71** |
 
 - **Notes:** Planar `B1`/`B2`/`B3` (`0.1040 s`, `0.3770 s`, `0.0444 s`) and `geom_1e5` (`tri3` `0.1525 s`, `quad4` `0.1721 s`) are unaffected by `buildRayProjectionBasis` (their `ProjBasis` is `void`). Curved `geom_1e5` (`tri6` `0.4636 s`, `quad8` `0.4706 s`, `quad9` `0.4696 s`) was within laptop thermal boost variance (~5–8% also observed on untouched `tri3`/`quad4` on a repeat run).
+
+### Opt 10.1 — Hoist `row_origin` & `px_origin` Out of Sample Loop (`render.zig`)
+
+- **Change:** Hoisted `row_origin = pixel_00_center + (jj - 0.5) * pixel_spacing_y` to the `jj` loop and `px_origin = row_origin + (ii - 0.5) * pixel_spacing_x` to the `ii` loop in `renderImageSingleThread`.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **NEUTRAL (`0.99×–1.02×`)** — kept for cleaner loop-invariant structure (pending user review).
+
+| Workload | Opt 8 (s) | Opt 10.1 (s) | Step Gain | Ref Comparison | M rays/s |
+| :--- | ---: | ---: | ---: | :--- | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1040 | 0.1018 | 1.02× | **1.38× faster** than Blender | 10.30 |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.3770 | 0.3810 | 0.99× | **1.44× faster** than Blender | 11.01 |
+| **G1** `tri3_geom_1e5` (rend / tot) | 0.1525 / 0.1824 | 0.1531 / 0.1829 | 1.00× | 1.10× / 1.06× vs Blender | 4.28 |
+| **G2** `quad4_geom_1e5` (rend / tot) | 0.1721 / 0.2071 | 0.1740 / 0.2092 | 0.99× | 1.18× / 1.04× vs Blender | 3.77 |
+| **B3** `quad4_cube_256_4spp` | 0.0444 | 0.0447 | 0.99× | **4.43× faster** than C++ | 5.86 |
+| **B4** `tri6_cube_256_4spp` | 0.1612 | 0.1631 | 0.99× | **1.54× faster** than C++ | 1.61 |
+| **B5** `quad8_cube_256_4spp` | 0.2057 | 0.2066 | 1.00× | **1.46× faster** than C++ | 1.27 |
+| **B6** `quad9_cube_256_4spp` | 0.2039 | 0.2031 | 1.00× | **1.52× faster** than C++ | 1.29 |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7334 | 0.7346 | 1.00× | **1.46× faster** than C++ | 0.71 |
+
+- **Analysis:** LLVM's LICM in `ReleaseFast` already hoists loop-invariant pixel coordinates, and the ~0.5 ns/ray saved is `< 0.5%` of total ray time. No regression and cleaner code.
