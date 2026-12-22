@@ -62,10 +62,16 @@ pub fn main(init: std.process.Init) !void {
     else
         null;
 
+    const exec_ptr: ?*feebee.parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
+        exec
+    else
+        null;
+
     for (0..warmups) |_| {
         for (0..loaded.scene.frame_count) |ff| {
-            var tlas = try feebee.bvh.buildAccelerationStructures(
+            var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
                 outer_alloc,
+                exec_ptr,
                 &loaded.scene,
                 ff,
             );
@@ -107,8 +113,9 @@ pub fn main(init: std.process.Init) !void {
 
         for (0..loaded.scene.frame_count) |ff| {
             const t_bvh_0 = Timestamp.now(io, .awake);
-            var tlas = try feebee.bvh.buildAccelerationStructures(
+            var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
                 outer_alloc,
+                exec_ptr,
                 &loaded.scene,
                 ff,
             );

@@ -15,6 +15,9 @@ const parachunkexec = @import("parachunkexec.zig");
 
 pub const scanline_chunks_per_worker: usize = 8;
 pub const max_scanline_grain: usize = 4;
+pub const bvh_parallel_elem_threshold: usize = 1024;
+pub const bvh_subtrees_per_worker: usize = 4;
+pub const bvh_min_elems_per_subtree: usize = 64;
 
 /// Render thread budget: infer from available CPUs, run serially, or use an explicit
 /// thread count (clamped to >= 1).
@@ -106,4 +109,37 @@ pub fn scanlineGrainSize(
     );
     const raw_grain = @divCeil(row_count, target_chunks);
     return std.math.clamp(raw_grain, @as(usize, 1), max_scanline_grain);
+}
+
+pub fn bvhWorkers(
+    requested_workers: u16,
+    elem_count: usize,
+) usize {
+    if (requested_workers <= 1 or elem_count < bvh_parallel_elem_threshold) {
+        return 1;
+    }
+    return @as(usize, requested_workers);
+}
+
+pub fn bvhFrontierTarget(
+    workers_num: usize,
+    elem_count: usize,
+) usize {
+    const actual_workers = @max(@as(usize, 1), workers_num);
+    const max_by_elems = @max(
+        @as(usize, 1),
+        elem_count / bvh_min_elems_per_subtree,
+    );
+    return @min(actual_workers * bvh_subtrees_per_worker, max_by_elems);
+}
+
+pub fn bvhChunkSize(
+    dom_len: usize,
+    workers_num: usize,
+) usize {
+    if (dom_len == 0) {
+        return 1;
+    }
+    const actual_workers = @max(@as(usize, 1), workers_num);
+    return @divCeil(dom_len, actual_workers);
 }

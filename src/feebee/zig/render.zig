@@ -140,7 +140,16 @@ pub fn renderScene(
         null;
 
     for (0..scene.frame_count) |ff| {
-        var tlas = try bvh.buildAccelerationStructures(outer_alloc, scene, ff);
+        const exec_ptr: ?*parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
+            exec
+        else
+            null;
+        var tlas = try bvh.buildAccelerationStructuresWithExecutor(
+            outer_alloc,
+            exec_ptr,
+            scene,
+            ff,
+        );
         defer tlas.deinit(outer_alloc);
 
         for (scene.cameras, 0..) |camera, cc| {

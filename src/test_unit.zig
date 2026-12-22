@@ -378,3 +378,108 @@ test "multi-thread rendering matches single-thread bit-for-bit" {
         }
     }
 }
+
+test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        feebee.scalingpolicy.bvhWorkers(
+            8,
+            feebee.scalingpolicy.bvh_parallel_elem_threshold - 1,
+        ),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 8),
+        feebee.scalingpolicy.bvhWorkers(
+            8,
+            feebee.scalingpolicy.bvh_parallel_elem_threshold,
+        ),
+    );
+
+    // 48 x 48 grid of quads = 4,608 tri3 elements (> threshold).
+    const grid_n: usize = 48;
+    const elem_count: usize = grid_n * grid_n * 2;
+    const coords = try alloc.alloc(F, elem_count * 3 * 3);
+    defer alloc.free(coords);
+    const normals = try alloc.alloc(F, elem_count * 3 * 3);
+    defer alloc.free(normals);
+    const colors = try alloc.alloc(F, elem_count * 3);
+    defer alloc.free(colors);
+
+    const step: F = 2.0 / @as(F, @floatFromInt(grid_n));
+    var ee: usize = 0;
+    for (0..grid_n) |jj| {
+        for (0..grid_n) |ii| {
+            const x0: F = -1.0 + @as(F, @floatFromInt(ii)) * step;
+            const y0: F = -1.0 + @as(F, @floatFromInt(jj)) * step;
+            const x1 = x0 + step;
+            const y1 = y0 + step;
+
+            const tris = [2][9]F{
+                .{ x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0 },
+                .{ x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0 },
+            };
+            for (tris) |tri| {
+                const cbase = ee * 9;
+                @memcpy(coords[cbase .. cbase + 9], &tri);
+                for (0..3) |nn| {
+                    normals[cbase + nn * 3 + 0] = 0.0;
+                    normals[cbase + nn * 3 + 1] = 0.0;
+                    normals[cbase + nn * 3 + 2] = 1.0;
+                }
+                colors[ee * 3 + 0] = 0.5 * (x0 + 1.0);
+                colors[ee * 3 + 1] = 0.5 * (y0 + 1.0);
+                colors[ee * 3 + 2] = 0.25;
+                ee += 1;
+            }
+        }
+    }
+
+    const meshes = [_]feebee.MeshDescriptor{.{
+        .element_count = elem_count,
+        .element_type = .tri3,
+        .surface_type = .solid_color,
+        .material = .unlit,
+        .object_type = .shell,
+        .coordinates = coords,
+        .normals = normals,
+        .colors = colors,
+    }};
+    const cameras = [_]feebee.CameraDescriptor{.{
+        .center = lagomath.initVec3(F, 0.0, 0.0, 4.0),
+        .pixel_00_center = lagomath.initVec3(F, -0.95, 0.95, 0.0),
+        .pixel_spacing_x = lagomath.initVec3(F, 1.9 / 31.0, 0.0, 0.0),
+        .pixel_spacing_y = lagomath.initVec3(F, 0.0, -1.9 / 31.0, 0.0),
+    }};
+    const scene = feebee.SceneDescriptor{
+        .meshes = &meshes,
+        .cameras = &cameras,
+        .frame_count = 1,
+        .refractive_index = 1.0,
+    };
+
+    const img_len: usize = 32 * 32 * 3;
+    const ref_pixels = try alloc.alloc(F, img_len);
+    defer alloc.free(ref_pixels);
+    const par_pixels = try alloc.alloc(F, img_len);
+    defer alloc.free(par_pixels);
+
+    const cfg_serial = feebee.RenderConfig{
+        .image_height = 32,
+        .image_width = 32,
+        .samples = 2,
+        .min_samples = 2,
+        .max_depth = 1,
+        .parallel = .serial,
+    };
+    try feebee.renderScene(alloc, io, &scene, &cfg_serial, null, ref_pixels);
+
+    for ([_]u16{ 2, 4, 8 }) |thread_count| {
+        var cfg_par = cfg_serial;
+        cfg_par.parallel = .{ .threads = thread_count };
+        try feebee.renderScene(alloc, io, &scene, &cfg_par, null, par_pixels);
+        try std.testing.expectEqualSlices(F, ref_pixels, par_pixels);
+    }
+}

@@ -36,6 +36,7 @@ const BenchArgs = struct {
     warmups: usize = 1,
     threads: u16 = 1,
     json_out: bool = false,
+    crossover: bool = false,
     elem_filter: ?[]const u8 = null,
 };
 
@@ -86,6 +87,8 @@ fn parseBenchArgs(
             out.threads = try std.fmt.parseInt(u16, val, 10);
         } else if (std.mem.eql(u8, arg, "--json")) {
             out.json_out = true;
+        } else if (std.mem.eql(u8, arg, "--crossover")) {
+            out.crossover = true;
         } else if (std.mem.eql(u8, arg, "--elem")) {
             out.elem_filter = iter.next() orelse return error.MissingArgValue;
         }
@@ -229,8 +232,18 @@ fn runGeomCase(
     else
         null;
 
+    const exec_ptr: ?*feebee.parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
+        exec
+    else
+        null;
+
     for (0..bench_args.warmups) |_| {
-        var tlas = try feebee.bvh.buildAccelerationStructures(outer_alloc, &scene, 0);
+        var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+            outer_alloc,
+            exec_ptr,
+            &scene,
+            0,
+        );
         defer tlas.deinit(outer_alloc);
         if (chunk_exec) |*exec| {
             feebee.render.renderImage(
@@ -262,7 +275,12 @@ fn runGeomCase(
     var bvh_nodes: usize = 0;
     for (0..bench_args.repeats) |rr| {
         const t_bvh_0 = Timestamp.now(io, .awake);
-        var tlas = try feebee.bvh.buildAccelerationStructures(outer_alloc, &scene, 0);
+        var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+            outer_alloc,
+            exec_ptr,
+            &scene,
+            0,
+        );
         const t_bvh_1 = Timestamp.now(io, .awake);
         defer tlas.deinit(outer_alloc);
         bvh_nodes = tlas.blases[0].tree_nodes.len;
@@ -367,10 +385,142 @@ fn runGeomCase(
     }
 }
 
+fn runBvhCrossover(
+    outer_alloc: std.mem.Allocator,
+    io: std.Io,
+    threads: u16,
+    repeats: usize,
+) !void {
+    const workers = feebee.scalingpolicy.availableThreadBudget(.{
+        .threads = threads,
+    });
+    var pool = feebee.scalingpolicy.ManagedThreadPool.init(outer_alloc, workers);
+    defer pool.deinit();
+    var exec = pool.executor();
+
+    const grid_dims = [_]usize{ 12, 16, 23, 32, 46, 64, 91, 128, 224 };
+    std.debug.print(
+        "BVH Crossover Sweep (tri3, 1T serial vs {d}T parallel, {d} runs)\n",
+        .{ workers, repeats },
+    );
+    std.debug.print(
+        "  Elems | Serial(ms) | Para(ms) | Speedup\n",
+        .{},
+    );
+    std.debug.print("-----------------------------------------\n", .{});
+
+    const serial_times = try outer_alloc.alloc(f64, repeats);
+    defer outer_alloc.free(serial_times);
+    const para_times = try outer_alloc.alloc(f64, repeats);
+    defer outer_alloc.free(para_times);
+
+    for (grid_dims) |grid_n| {
+        const elem_count = grid_n * grid_n * 2;
+        const coords = try outer_alloc.alloc(F, elem_count * 9);
+        defer outer_alloc.free(coords);
+        const normals = try outer_alloc.alloc(F, elem_count * 9);
+        defer outer_alloc.free(normals);
+        const colors = try outer_alloc.alloc(F, elem_count * 3);
+        defer outer_alloc.free(colors);
+
+        const step_x: F = plate_width / @as(F, @floatFromInt(grid_n));
+        const step_y: F = plate_height / @as(F, @floatFromInt(grid_n));
+        var ee: usize = 0;
+        for (0..grid_n) |jj| {
+            for (0..grid_n) |ii| {
+                const x0 = @as(F, @floatFromInt(ii)) * step_x;
+                const y0 = @as(F, @floatFromInt(jj)) * step_y;
+                const x1 = x0 + step_x;
+                const y1 = y0 + step_y;
+                const tris = [2][9]F{
+                    .{ x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0 },
+                    .{ x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0 },
+                };
+                for (tris) |tri| {
+                    @memcpy(coords[ee * 9 .. ee * 9 + 9], &tri);
+                    for (0..3) |nn| {
+                        normals[ee * 9 + nn * 3 + 0] = 0.0;
+                        normals[ee * 9 + nn * 3 + 1] = 0.0;
+                        normals[ee * 9 + nn * 3 + 2] = 1.0;
+                    }
+                    colors[ee * 3 + 0] = 0.5;
+                    colors[ee * 3 + 1] = 0.5;
+                    colors[ee * 3 + 2] = 0.5;
+                    ee += 1;
+                }
+            }
+        }
+
+        const meshes = [_]feebee.MeshDescriptor{.{
+            .coordinates = coords,
+            .normals = normals,
+            .colors = colors,
+            .element_count = elem_count,
+            .element_type = .tri3,
+            .surface_type = .solid_color,
+            .material = .unlit,
+            .object_type = .shell,
+        }};
+        const cameras = [_]feebee.CameraDescriptor{buildPlateCamera(64, 40)};
+        const scene = feebee.SceneDescriptor{
+            .meshes = &meshes,
+            .cameras = &cameras,
+            .frame_count = 1,
+            .refractive_index = 1.0,
+        };
+
+        var warm = try feebee.bvh.buildAccelerationStructuresWithThreshold(
+            outer_alloc,
+            &exec,
+            1,
+            &scene,
+            0,
+        );
+        warm.deinit(outer_alloc);
+
+        for (0..repeats) |rr| {
+            const t0 = Timestamp.now(io, .awake);
+            var tlas_s = try feebee.bvh.buildAccelerationStructures(
+                outer_alloc,
+                &scene,
+                0,
+            );
+            const t1 = Timestamp.now(io, .awake);
+            tlas_s.deinit(outer_alloc);
+            serial_times[rr] = durationSeconds(t0, t1);
+
+            const t2 = Timestamp.now(io, .awake);
+            var tlas_p = try feebee.bvh.buildAccelerationStructuresWithThreshold(
+                outer_alloc,
+                &exec,
+                1,
+                &scene,
+                0,
+            );
+            const t3 = Timestamp.now(io, .awake);
+            tlas_p.deinit(outer_alloc);
+            para_times[rr] = durationSeconds(t2, t3);
+        }
+
+        const med_s_ms = medianF64(serial_times) * 1000.0;
+        const med_p_ms = medianF64(para_times) * 1000.0;
+        const speedup = med_s_ms / med_p_ms;
+        std.debug.print(
+            "{d:>7} | {d:>10.4} | {d:>8.4} | {d:>6.2}x\n",
+            .{ elem_count, med_s_ms, med_p_ms, speedup },
+        );
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     const outer_alloc = init.gpa;
     const io = init.io;
     const bench_args = try parseBenchArgs(outer_alloc, init.minimal.args);
+
+    if (bench_args.crossover) {
+        try runBvhCrossover(outer_alloc, io, bench_args.threads, bench_args.repeats);
+        return;
+    }
 
     if (!bench_args.json_out) {
         std.debug.print(

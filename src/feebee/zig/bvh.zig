@@ -10,6 +10,8 @@ const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
+const parachunkexec = @import("parachunkexec.zig");
+const scalingpolicy = @import("scalingpolicy.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -177,6 +179,36 @@ pub fn buildAccelerationStructures(
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
 ) !Tlas {
+    return buildAccelerationStructuresWithExecutor(
+        outer_alloc,
+        null,
+        scene,
+        frame_idx,
+    );
+}
+
+pub fn buildAccelerationStructuresWithExecutor(
+    outer_alloc: std.mem.Allocator,
+    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    scene: *const types.SceneDescriptor,
+    frame_idx: usize,
+) !Tlas {
+    return buildAccelerationStructuresWithThreshold(
+        outer_alloc,
+        chunk_exec,
+        scalingpolicy.bvh_parallel_elem_threshold,
+        scene,
+        frame_idx,
+    );
+}
+
+pub fn buildAccelerationStructuresWithThreshold(
+    outer_alloc: std.mem.Allocator,
+    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    min_parallel_elems: usize,
+    scene: *const types.SceneDescriptor,
+    frame_idx: usize,
+) !Tlas {
     if (scene.meshes.len > max_bvh_primitives) {
         return error.TooManyMeshes;
     }
@@ -207,6 +239,8 @@ pub fn buildAccelerationStructures(
         temp_blases[mm] = try buildSingleBlas(
             outer_alloc,
             local_alloc,
+            chunk_exec,
+            min_parallel_elems,
             &mesh,
             frame_idx,
             @intCast(mm),
@@ -457,6 +491,45 @@ fn splitBvhNode(
 fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
+    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    min_parallel_elems: usize,
+    mesh: *const types.MeshDescriptor,
+    frame_idx: usize,
+    blas_idx: i32,
+) !Blas {
+    const elem_count = mesh.element_count;
+    const req_workers: u16 = if (chunk_exec) |exec|
+        @intCast(@min(exec.workers_num, std.math.maxInt(u16)))
+    else
+        1;
+    const bvh_workers: usize = if (req_workers <= 1 or elem_count < min_parallel_elems)
+        1
+    else
+        @as(usize, req_workers);
+    if (bvh_workers > 1) {
+        return buildSingleBlasParallel(
+            outer_alloc,
+            local_alloc,
+            chunk_exec.?,
+            bvh_workers,
+            mesh,
+            frame_idx,
+            blas_idx,
+        );
+    }
+
+    return buildSingleBlasSerial(
+        outer_alloc,
+        local_alloc,
+        mesh,
+        frame_idx,
+        blas_idx,
+    );
+}
+
+fn buildSingleBlasSerial(
+    outer_alloc: std.mem.Allocator,
+    local_alloc: std.mem.Allocator,
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
     blas_idx: i32,
@@ -633,6 +706,576 @@ fn buildSingleBlas(
         }
         cursor_elem += leaf_count;
     }
+
+    return .{
+        .tree_nodes = tree_nodes,
+        .leaf_coords = leaf_coords,
+        .leaf_normals = leaf_normals,
+        .leaf_attrs = leaf_attrs,
+        .bounding_box = mesh_aabb,
+        .element_type = mesh.element_type,
+        .surface_type = mesh.surface_type,
+        .material = mesh.material,
+        .object_type = mesh.object_type,
+        .texture = mesh.texture,
+        .refractive_index = mesh.refractive_index,
+        .thickness = mesh.thickness,
+        .priority = mesh.priority,
+        .blas_idx = blas_idx,
+    };
+}
+
+fn buildSubtreeIntoSlice(
+    root_task: BuildTask,
+    elem_centroids: []const [3]F,
+    elem_aabbs: []const AABB,
+    elem_indices: []usize,
+    out_nodes: []BlasNode,
+    out_min_idx: []usize,
+) usize {
+    out_nodes[0] = .{
+        .bounding_box = createNodeAABB(
+            elem_aabbs,
+            elem_indices,
+            root_task.min_element_idx,
+            root_task.element_count,
+        ),
+        .first_child_or_elem = 0,
+        .element_count = @intCast(root_task.element_count),
+    };
+    out_min_idx[0] = root_task.min_element_idx;
+    var node_len: usize = 1;
+
+    var stack: [256]BuildTask = undefined;
+    var stack_len: usize = 1;
+    stack[0] = .{
+        .element_count = root_task.element_count,
+        .node_idx = 0,
+        .min_element_idx = root_task.min_element_idx,
+    };
+
+    while (stack_len > 0) {
+        stack_len -= 1;
+        const task = stack[stack_len];
+        const node_idx = task.node_idx;
+        const min_elem = task.min_element_idx;
+        const count = task.element_count;
+
+        if (count <= types.max_elements_per_leaf or stack_len + 2 > stack.len) {
+            out_nodes[node_idx].element_count = @intCast(count);
+            out_nodes[node_idx].bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                min_elem,
+                count,
+            );
+            continue;
+        }
+
+        var left_count: usize = 0;
+        if (!splitBvhNode(task, elem_centroids, elem_aabbs, elem_indices, &left_count)) {
+            out_nodes[node_idx].element_count = @intCast(count);
+            out_nodes[node_idx].bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                min_elem,
+                count,
+            );
+            continue;
+        }
+
+        const left_child_idx = node_len;
+        const right_child_idx = left_child_idx + 1;
+        node_len += 2;
+        const right_count = count - left_count;
+        const right_min_elem = min_elem + left_count;
+
+        out_min_idx[left_child_idx] = min_elem;
+        out_min_idx[right_child_idx] = right_min_elem;
+
+        out_nodes[left_child_idx] = .{
+            .bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                min_elem,
+                left_count,
+            ),
+            .first_child_or_elem = 0,
+            .element_count = @intCast(left_count),
+        };
+        out_nodes[right_child_idx] = .{
+            .bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                right_min_elem,
+                right_count,
+            ),
+            .first_child_or_elem = 0,
+            .element_count = @intCast(right_count),
+        };
+
+        out_nodes[node_idx].first_child_or_elem = @intCast(left_child_idx);
+        out_nodes[node_idx].element_count = 0;
+
+        stack[stack_len] = .{
+            .element_count = right_count,
+            .node_idx = right_child_idx,
+            .min_element_idx = right_min_elem,
+        };
+        stack_len += 1;
+        stack[stack_len] = .{
+            .element_count = left_count,
+            .node_idx = left_child_idx,
+            .min_element_idx = min_elem,
+        };
+        stack_len += 1;
+    }
+
+    return node_len;
+}
+
+fn buildSingleBlasParallel(
+    outer_alloc: std.mem.Allocator,
+    local_alloc: std.mem.Allocator,
+    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    bvh_workers: usize,
+    mesh: *const types.MeshDescriptor,
+    frame_idx: usize,
+    blas_idx: i32,
+) !Blas {
+    const elem_count = mesh.element_count;
+    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const coords_per_elem = nodes_per_elem * types.node_coords_dim;
+    const frame_coord_stride = elem_count * coords_per_elem;
+    const frame_coord_base = frame_idx * frame_coord_stride;
+
+    const elem_aabbs = try local_alloc.alloc(AABB, elem_count);
+    const elem_centroids = try local_alloc.alloc([3]F, elem_count);
+    const elem_indices = try local_alloc.alloc(usize, elem_count);
+    const worker_aabbs = try local_alloc.alloc(AABB, bvh_workers);
+    for (worker_aabbs) |*box| {
+        box.* = AABB.initEmpty();
+    }
+
+    const aabb_rel_buffer: F = switch (mesh.element_type) {
+        .tri3, .quad4 => 0.0,
+        .tri6, .quad8, .quad9 => 0.1,
+    };
+
+    const InitElemsCtx = struct {
+        coords: []const F,
+        frame_coord_base: usize,
+        coords_per_elem: usize,
+        nodes_per_elem: usize,
+        aabb_rel_buffer: F,
+        elem_aabbs: []AABB,
+        elem_centroids: [][3]F,
+        elem_indices: []usize,
+        worker_aabbs: []AABB,
+    };
+    const InitElemsAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            chunk_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) void {
+            const ctx: *const InitElemsCtx = @ptrCast(@alignCast(ctx_ptr));
+            var local_box = AABB.initEmpty();
+            for (range_start..range_end) |ee| {
+                const start = ctx.frame_coord_base + ee * ctx.coords_per_elem;
+                const elem_slice = ctx.coords[start .. start + ctx.coords_per_elem];
+                var box = AABB.initEmpty();
+                box.buildForElement(elem_slice, ctx.nodes_per_elem);
+                box.expand(ctx.aabb_rel_buffer, buildconfig.tol.aabb_min_buffer);
+                ctx.elem_aabbs[ee] = box;
+                ctx.elem_centroids[ee] = computeElementCentroid(
+                    elem_slice,
+                    ctx.nodes_per_elem,
+                );
+                ctx.elem_indices[ee] = ee;
+                local_box.expandToIncludeAABB(box);
+            }
+            ctx.worker_aabbs[chunk_idx] = local_box;
+        }
+    };
+
+    var init_ctx = InitElemsCtx{
+        .coords = mesh.coordinates,
+        .frame_coord_base = frame_coord_base,
+        .coords_per_elem = coords_per_elem,
+        .nodes_per_elem = nodes_per_elem,
+        .aabb_rel_buffer = aabb_rel_buffer,
+        .elem_aabbs = elem_aabbs,
+        .elem_centroids = elem_centroids,
+        .elem_indices = elem_indices,
+        .worker_aabbs = worker_aabbs,
+    };
+    parachunkexec.runStaticRange(
+        chunk_exec,
+        @ptrCast(&init_ctx),
+        InitElemsAdapter.run,
+        elem_count,
+        scalingpolicy.bvhChunkSize(elem_count, bvh_workers),
+    );
+
+    var mesh_aabb = AABB.initEmpty();
+    for (worker_aabbs) |box| {
+        mesh_aabb.expandToIncludeAABB(box);
+    }
+
+    // Stage 2A: Serial shallow top-of-tree frontier split (largest-first for balance).
+    const target_subtrees = scalingpolicy.bvhFrontierTarget(bvh_workers, elem_count);
+    var top_nodes: std.ArrayList(BlasNode) = .empty;
+    var top_min_idx: std.ArrayList(usize) = .empty;
+    var frontier: std.ArrayList(BuildTask) = .empty;
+
+    try top_nodes.ensureTotalCapacity(local_alloc, target_subtrees * 2);
+    try top_min_idx.ensureTotalCapacity(local_alloc, target_subtrees * 2);
+    try frontier.ensureTotalCapacity(local_alloc, target_subtrees + 2);
+
+    try top_nodes.append(local_alloc, .{
+        .bounding_box = mesh_aabb,
+        .first_child_or_elem = 0,
+        .element_count = @intCast(elem_count),
+    });
+    try top_min_idx.append(local_alloc, 0);
+    try frontier.append(local_alloc, .{
+        .element_count = elem_count,
+        .node_idx = 0,
+        .min_element_idx = 0,
+    });
+
+    while (frontier.items.len < target_subtrees) {
+        var best_idx: ?usize = null;
+        var best_count: usize = types.max_elements_per_leaf;
+        for (frontier.items, 0..) |item, ii| {
+            if (item.element_count > best_count) {
+                best_count = item.element_count;
+                best_idx = ii;
+            }
+        }
+        const pick_idx = best_idx orelse break;
+        const task = frontier.swapRemove(pick_idx);
+
+        var left_count: usize = 0;
+        if (!splitBvhNode(task, elem_centroids, elem_aabbs, elem_indices, &left_count)) {
+            top_nodes.items[task.node_idx].element_count = @intCast(task.element_count);
+            top_nodes.items[task.node_idx].bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                task.min_element_idx,
+                task.element_count,
+            );
+            continue;
+        }
+
+        const left_child_idx = top_nodes.items.len;
+        const right_child_idx = left_child_idx + 1;
+        const right_count = task.element_count - left_count;
+        const right_min_elem = task.min_element_idx + left_count;
+
+        try top_min_idx.append(local_alloc, task.min_element_idx);
+        try top_min_idx.append(local_alloc, right_min_elem);
+
+        try top_nodes.append(local_alloc, .{
+            .bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                task.min_element_idx,
+                left_count,
+            ),
+            .first_child_or_elem = 0,
+            .element_count = @intCast(left_count),
+        });
+        try top_nodes.append(local_alloc, .{
+            .bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                right_min_elem,
+                right_count,
+            ),
+            .first_child_or_elem = 0,
+            .element_count = @intCast(right_count),
+        });
+
+        top_nodes.items[task.node_idx].first_child_or_elem = @intCast(left_child_idx);
+        top_nodes.items[task.node_idx].element_count = 0;
+
+        try frontier.append(local_alloc, .{
+            .element_count = left_count,
+            .node_idx = left_child_idx,
+            .min_element_idx = task.min_element_idx,
+        });
+        try frontier.append(local_alloc, .{
+            .element_count = right_count,
+            .node_idx = right_child_idx,
+            .min_element_idx = right_min_elem,
+        });
+    }
+
+    // Stage 2B: Parallel lock-free subtree builds into disjoint pre-sized slices.
+    const frontier_len = frontier.items.len;
+    const sub_cap_offsets = try local_alloc.alloc(usize, frontier_len);
+    const sub_node_counts = try local_alloc.alloc(usize, frontier_len);
+    var total_cap: usize = 0;
+    for (frontier.items, 0..) |item, ff| {
+        sub_cap_offsets[ff] = total_cap;
+        total_cap += item.element_count * 2;
+    }
+
+    const sub_nodes_buf = try local_alloc.alloc(BlasNode, total_cap);
+    const sub_min_idx_buf = try local_alloc.alloc(usize, total_cap);
+
+    const SubtreeCtx = struct {
+        frontier: []const BuildTask,
+        sub_cap_offsets: []const usize,
+        elem_centroids: []const [3]F,
+        elem_aabbs: []const AABB,
+        elem_indices: []usize,
+        sub_nodes_buf: []BlasNode,
+        sub_min_idx_buf: []usize,
+        sub_node_counts: []usize,
+    };
+    const SubtreeAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            worker_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) void {
+            _ = worker_idx;
+            const ctx: *const SubtreeCtx = @ptrCast(@alignCast(ctx_ptr));
+            for (range_start..range_end) |ff| {
+                const task = ctx.frontier[ff];
+                const cap_off = ctx.sub_cap_offsets[ff];
+                const cap_len = task.element_count * 2;
+                ctx.sub_node_counts[ff] = buildSubtreeIntoSlice(
+                    task,
+                    ctx.elem_centroids,
+                    ctx.elem_aabbs,
+                    ctx.elem_indices,
+                    ctx.sub_nodes_buf[cap_off .. cap_off + cap_len],
+                    ctx.sub_min_idx_buf[cap_off .. cap_off + cap_len],
+                );
+            }
+        }
+    };
+
+    if (frontier_len > 0) {
+        var sub_ctx = SubtreeCtx{
+            .frontier = frontier.items,
+            .sub_cap_offsets = sub_cap_offsets,
+            .elem_centroids = elem_centroids,
+            .elem_aabbs = elem_aabbs,
+            .elem_indices = elem_indices,
+            .sub_nodes_buf = sub_nodes_buf,
+            .sub_min_idx_buf = sub_min_idx_buf,
+            .sub_node_counts = sub_node_counts,
+        };
+        parachunkexec.runDynRange(
+            chunk_exec,
+            @ptrCast(&sub_ctx),
+            SubtreeAdapter.run,
+            frontier_len,
+            1,
+        );
+    }
+
+    // Stage 2C: Pack subtrees into contiguous `tree_nodes` with shifted child indices.
+    const top_len = top_nodes.items.len;
+    const sub_dest_offsets = try local_alloc.alloc(usize, frontier_len);
+    var total_nodes: usize = top_len;
+    for (0..frontier_len) |ff| {
+        sub_dest_offsets[ff] = total_nodes;
+        total_nodes += sub_node_counts[ff] - 1;
+    }
+
+    const tree_nodes = try outer_alloc.alloc(BlasNode, total_nodes);
+    errdefer outer_alloc.free(tree_nodes);
+    const node_min_idx = try local_alloc.alloc(usize, total_nodes);
+
+    @memcpy(tree_nodes[0..top_len], top_nodes.items);
+    @memcpy(node_min_idx[0..top_len], top_min_idx.items);
+
+    const MergeCtx = struct {
+        frontier: []const BuildTask,
+        sub_cap_offsets: []const usize,
+        sub_node_counts: []const usize,
+        sub_dest_offsets: []const usize,
+        sub_nodes_buf: []const BlasNode,
+        sub_min_idx_buf: []const usize,
+        tree_nodes: []BlasNode,
+        node_min_idx: []usize,
+    };
+    const MergeAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            worker_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) void {
+            _ = worker_idx;
+            const ctx: *const MergeCtx = @ptrCast(@alignCast(ctx_ptr));
+            for (range_start..range_end) |ff| {
+                const cap_off = ctx.sub_cap_offsets[ff];
+                const local_len = ctx.sub_node_counts[ff];
+                const dst_root = ctx.frontier[ff].node_idx;
+                if (local_len == 1) {
+                    ctx.tree_nodes[dst_root] = ctx.sub_nodes_buf[cap_off];
+                    ctx.node_min_idx[dst_root] = ctx.sub_min_idx_buf[cap_off];
+                    continue;
+                }
+                const dest_base = ctx.sub_dest_offsets[ff];
+                var root_node = ctx.sub_nodes_buf[cap_off];
+                root_node.first_child_or_elem = @intCast(dest_base);
+                ctx.tree_nodes[dst_root] = root_node;
+                ctx.node_min_idx[dst_root] = ctx.sub_min_idx_buf[cap_off];
+
+                const shift: u32 = @intCast(dest_base - 1);
+                for (1..local_len) |kk| {
+                    var node = ctx.sub_nodes_buf[cap_off + kk];
+                    if (!node.isLeaf()) {
+                        node.first_child_or_elem += shift;
+                    }
+                    ctx.tree_nodes[dest_base + kk - 1] = node;
+                    ctx.node_min_idx[dest_base + kk - 1] = ctx.sub_min_idx_buf[cap_off + kk];
+                }
+            }
+        }
+    };
+
+    if (frontier_len > 0) {
+        var merge_ctx = MergeCtx{
+            .frontier = frontier.items,
+            .sub_cap_offsets = sub_cap_offsets,
+            .sub_node_counts = sub_node_counts,
+            .sub_dest_offsets = sub_dest_offsets,
+            .sub_nodes_buf = sub_nodes_buf,
+            .sub_min_idx_buf = sub_min_idx_buf,
+            .tree_nodes = tree_nodes,
+            .node_min_idx = node_min_idx,
+        };
+        parachunkexec.runDynRange(
+            chunk_exec,
+            @ptrCast(&merge_ctx),
+            MergeAdapter.run,
+            frontier_len,
+            1,
+        );
+    }
+
+    // Stage 3: Assign leaf element offsets serially, then scatter leaf geometry in parallel.
+    const attrs_per_elem: usize = switch (mesh.surface_type) {
+        .solid_color => types.node_coords_dim,
+        .texture => nodes_per_elem * types.uv_coords_dim,
+    };
+
+    const leaf_coords = try outer_alloc.alloc(F, elem_count * coords_per_elem);
+    errdefer outer_alloc.free(leaf_coords);
+
+    const leaf_normals = try outer_alloc.alloc(F, elem_count * coords_per_elem);
+    errdefer outer_alloc.free(leaf_normals);
+
+    const leaf_attrs = try outer_alloc.alloc(F, elem_count * attrs_per_elem);
+    errdefer outer_alloc.free(leaf_attrs);
+
+    var cursor_elem: usize = 0;
+    for (tree_nodes) |*node| {
+        if (!node.isLeaf()) {
+            continue;
+        }
+        node.first_child_or_elem = @intCast(cursor_elem);
+        cursor_elem += node.element_count;
+    }
+
+    const frame_color_base = frame_idx * elem_count * types.node_coords_dim;
+    const PackLeavesCtx = struct {
+        tree_nodes: []const BlasNode,
+        node_min_idx: []const usize,
+        elem_indices: []const usize,
+        mesh: *const types.MeshDescriptor,
+        frame_coord_base: usize,
+        frame_color_base: usize,
+        coords_per_elem: usize,
+        attrs_per_elem: usize,
+        leaf_coords: []F,
+        leaf_normals: []F,
+        leaf_attrs: []F,
+    };
+    const PackLeavesAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            chunk_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) void {
+            _ = chunk_idx;
+            const ctx: *const PackLeavesCtx = @ptrCast(@alignCast(ctx_ptr));
+            for (range_start..range_end) |ni| {
+                const node = ctx.tree_nodes[ni];
+                if (!node.isLeaf()) {
+                    continue;
+                }
+                const dst_elem_base: usize = node.first_child_or_elem;
+                const min_elem = ctx.node_min_idx[ni];
+                const leaf_count: usize = node.element_count;
+                for (0..leaf_count) |ll| {
+                    const orig_elem = ctx.elem_indices[min_elem + ll];
+                    const dst_coord = (dst_elem_base + ll) * ctx.coords_per_elem;
+                    const src_coord = ctx.frame_coord_base + orig_elem * ctx.coords_per_elem;
+                    @memcpy(
+                        ctx.leaf_coords[dst_coord .. dst_coord + ctx.coords_per_elem],
+                        ctx.mesh.coordinates[src_coord .. src_coord + ctx.coords_per_elem],
+                    );
+                    @memcpy(
+                        ctx.leaf_normals[dst_coord .. dst_coord + ctx.coords_per_elem],
+                        ctx.mesh.normals[src_coord .. src_coord + ctx.coords_per_elem],
+                    );
+
+                    const dst_attr = (dst_elem_base + ll) * ctx.attrs_per_elem;
+                    switch (ctx.mesh.surface_type) {
+                        .solid_color => {
+                            const src_col = ctx.frame_color_base +
+                                orig_elem * types.node_coords_dim;
+                            @memcpy(
+                                ctx.leaf_attrs[dst_attr .. dst_attr + types.node_coords_dim],
+                                ctx.mesh.colors[src_col .. src_col + types.node_coords_dim],
+                            );
+                        },
+                        .texture => {
+                            const src_uv = orig_elem * ctx.attrs_per_elem;
+                            @memcpy(
+                                ctx.leaf_attrs[dst_attr .. dst_attr + ctx.attrs_per_elem],
+                                ctx.mesh.uvs[src_uv .. src_uv + ctx.attrs_per_elem],
+                            );
+                        },
+                    }
+                }
+            }
+        }
+    };
+
+    var pack_ctx = PackLeavesCtx{
+        .tree_nodes = tree_nodes,
+        .node_min_idx = node_min_idx,
+        .elem_indices = elem_indices,
+        .mesh = mesh,
+        .frame_coord_base = frame_coord_base,
+        .frame_color_base = frame_color_base,
+        .coords_per_elem = coords_per_elem,
+        .attrs_per_elem = attrs_per_elem,
+        .leaf_coords = leaf_coords,
+        .leaf_normals = leaf_normals,
+        .leaf_attrs = leaf_attrs,
+    };
+    parachunkexec.runStaticRange(
+        chunk_exec,
+        @ptrCast(&pack_ctx),
+        PackLeavesAdapter.run,
+        total_nodes,
+        scalingpolicy.bvhChunkSize(total_nodes, bvh_workers),
+    );
 
     return .{
         .tree_nodes = tree_nodes,
