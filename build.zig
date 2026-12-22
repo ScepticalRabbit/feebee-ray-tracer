@@ -153,6 +153,24 @@ pub fn build(b: *std.Build) void {
         const run_step = b.step(entry.step_name, entry.description);
         run_step.dependOn(&run_cmd.step);
     }
+
+    const bench_perf_exe = createDemoExe(
+        b,
+        target,
+        optimize,
+        strip,
+        build_options_module,
+        lagomath_module,
+        feebee_module,
+        .{
+            .step_name = "bench-perf",
+            .description = "Single-threaded performance benchmark runner",
+            .source_path = "src/bench_perf.zig",
+        },
+    );
+    const install_bench = b.addInstallArtifact(bench_perf_exe, .{});
+    const bench_step = b.step("install-bench-perf", "Build zig-out/bin/bench-perf");
+    bench_step.dependOn(&install_bench.step);
 }
 
 fn createBuildOptionsModule(

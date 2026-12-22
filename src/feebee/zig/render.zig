@@ -170,7 +170,7 @@ pub fn renderScene(
 // Private Helper Functions
 // --------------------------------------------------------------------------------------
 
-fn renderImageSingleThread(
+pub fn renderImageSingleThread(
     camera: *const types.CameraDescriptor,
     scene_tlas: *const bvh.Tlas,
     scene_ri: F,
@@ -184,6 +184,8 @@ fn renderImageSingleThread(
     const use_adaptive = (config.adaptive_error_threshold > 0.0) and
         (min_samples < samples);
     const is_thin_lens = camera.isThinLens();
+
+    var ray_stack: materials.RayStack = undefined;
 
     for (0..height) |jj| {
         for (0..width) |ii| {
@@ -222,6 +224,7 @@ fn renderImageSingleThread(
                     scene_ri,
                     config,
                     sampler,
+                    &ray_stack,
                 );
                 pixel_color = pixel_color.add(sample_color);
                 samples_taken += 1;
@@ -280,8 +283,9 @@ fn traceRayStack(
     scene_ri: F,
     config: *const types.RenderConfig,
     sampler: sobol.SobolSampler,
+    stack: *materials.RayStack,
 ) Vec3F {
-    var stack = materials.RayStack{};
+    stack.len = 0;
     stack.push(.{
         .ray = primary_ray,
         .sampler = sampler,
@@ -400,7 +404,7 @@ fn traceRayStack(
                 &hit,
                 albedo,
                 adaptive_offset,
-                &stack,
+                stack,
                 &total_color,
             ),
             .specular => materials.shadeSpecular(
@@ -408,7 +412,7 @@ fn traceRayStack(
                 &hit,
                 albedo,
                 adaptive_offset,
-                &stack,
+                stack,
                 &total_color,
             ),
             .refractive => switch (hit.object_type) {
@@ -419,7 +423,7 @@ fn traceRayStack(
                     scene_ri,
                     config.min_refractive_depth,
                     adaptive_offset,
-                    &stack,
+                    stack,
                     &total_color,
                 ),
                 .shell => materials.shadeRefractive(
@@ -429,7 +433,7 @@ fn traceRayStack(
                     scene_ri,
                     config.min_refractive_depth,
                     adaptive_offset,
-                    &stack,
+                    stack,
                     &total_color,
                 ),
             },
