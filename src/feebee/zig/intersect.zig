@@ -32,6 +32,18 @@ pub const RayProjectionBasis = struct {
     ey: Vec3F,
 };
 
+pub const RaySlabData = struct {
+    inv_dir: Vec3F,
+    neg_orig_inv_dir: Vec3F,
+    t_lo: F,
+    t_hi: F,
+};
+
+const TraversalEntry = struct {
+    node_idx: usize,
+    t_near: F,
+};
+
 const max_hull_points: usize = 12;
 const eps_sub_det: F = 1.0e-12;
 const eps_t_min: F = 1.0e-7;
@@ -90,27 +102,45 @@ const edge_nodes_tri = [3][3]usize{
 // Public Entry-Point Functions
 // --------------------------------------------------------------------------------------
 
+pub inline fn initRaySlabData(ray: ray_mod.Ray) RaySlabData {
+    const inv_x = safeInvDir(ray.direction.vec[0]);
+    const inv_y = safeInvDir(ray.direction.vec[1]);
+    const inv_z = safeInvDir(ray.direction.vec[2]);
+    return .{
+        .inv_dir = lagomath.initVec3(F, inv_x, inv_y, inv_z),
+        .neg_orig_inv_dir = lagomath.initVec3(
+            F,
+            -ray.origin.vec[0] * inv_x,
+            -ray.origin.vec[1] * inv_y,
+            -ray.origin.vec[2] * inv_z,
+        ),
+        .t_lo = @max(ray.t_min, @as(F, 0.0)),
+        .t_hi = ray.t_max,
+    };
+}
+
 pub inline fn intersectAABB(
-    ray: ray_mod.Ray,
     box: bvh.AABB,
-    inv_dir: Vec3F,
+    slab: RaySlabData,
+    t_max_limit: F,
     t_near_out: *F,
 ) bool {
-    var t_min: F = -std.math.inf(F);
-    var t_max: F = std.math.inf(F);
+    var t_min: F = slab.t_lo;
+    var t_max: F = @min(slab.t_hi, t_max_limit);
 
     inline for (0..3) |ii| {
-        const t0 = (box.corner_min[ii] - ray.origin.vec[ii]) * inv_dir.vec[ii];
-        const t1 = (box.corner_max[ii] - ray.origin.vec[ii]) * inv_dir.vec[ii];
+        const t0 = box.corner_min[ii] * slab.inv_dir.vec[ii] +
+            slab.neg_orig_inv_dir.vec[ii];
+        const t1 = box.corner_max[ii] * slab.inv_dir.vec[ii] +
+            slab.neg_orig_inv_dir.vec[ii];
         const axis_min = @min(t0, t1);
         const axis_max = @max(t0, t1);
         t_min = @max(t_min, axis_min);
         t_max = @min(t_max, axis_max);
     }
 
-    t_near_out.* = @max(t_min, @as(F, 0.0));
-    return (t_min <= t_max) and (t_max >= 0.0) and
-        (t_min <= ray.t_max) and (t_max >= ray.t_min);
+    t_near_out.* = t_min;
+    return t_min <= t_max;
 }
 
 pub fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
@@ -363,86 +393,116 @@ pub fn intersectTlas(
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
 ) bool {
-    const inv_dir = lagomath.initVec3(
-        F,
-        1.0 / ray.direction.vec[0],
-        1.0 / ray.direction.vec[1],
-        1.0 / ray.direction.vec[2],
-    );
+    const slab = initRaySlabData(ray);
+    var root_t_near: F = undefined;
+    if (!intersectAABB(
+        scene_tlas.tlas_nodes[0].bounding_box,
+        slab,
+        hit_out.t,
+        &root_t_near,
+    )) {
+        return false;
+    }
 
-    var stack: [types.max_bvh_stack]usize = undefined;
+    var stack: [types.max_bvh_stack]TraversalEntry = undefined;
     var stack_len: usize = 0;
-    stack[stack_len] = 0;
-    stack_len += 1;
+    var node_idx: usize = 0;
 
-    while (stack_len > 0) {
-        stack_len -= 1;
-        const node = &scene_tlas.tlas_nodes[stack[stack_len]];
-
-        var node_t_near: F = undefined;
-        if (!intersectAABB(ray, node.bounding_box, inv_dir, &node_t_near)) {
-            continue;
-        }
-        if (node_t_near > hit_out.t) {
-            continue;
-        }
-
+    while (true) {
+        const node = &scene_tlas.tlas_nodes[node_idx];
         if (node.left_child_idx) |left_idx| {
             const right_idx = left_idx + 1;
-            var t_near_left = std.math.inf(F);
-            var t_near_right = std.math.inf(F);
-            _ = intersectAABB(
-                ray,
+            var t_near_left: F = undefined;
+            var t_near_right: F = undefined;
+            const hit_left = intersectAABB(
                 scene_tlas.tlas_nodes[left_idx].bounding_box,
-                inv_dir,
+                slab,
+                hit_out.t,
                 &t_near_left,
             );
-            _ = intersectAABB(
-                ray,
+            const hit_right = intersectAABB(
                 scene_tlas.tlas_nodes[right_idx].bounding_box,
-                inv_dir,
+                slab,
+                hit_out.t,
                 &t_near_right,
             );
 
-            std.debug.assert(stack_len + 2 <= types.max_bvh_stack);
-            if (t_near_left <= t_near_right) {
-                stack[stack_len] = right_idx;
-                stack[stack_len + 1] = left_idx;
-            } else {
-                stack[stack_len] = left_idx;
-                stack[stack_len + 1] = right_idx;
+            if (hit_left and hit_right) {
+                std.debug.assert(stack_len < types.max_bvh_stack);
+                if (t_near_left <= t_near_right) {
+                    stack[stack_len] = .{
+                        .node_idx = right_idx,
+                        .t_near = t_near_right,
+                    };
+                    stack_len += 1;
+                    node_idx = left_idx;
+                } else {
+                    stack[stack_len] = .{
+                        .node_idx = left_idx,
+                        .t_near = t_near_left,
+                    };
+                    stack_len += 1;
+                    node_idx = right_idx;
+                }
+                continue;
             }
-            stack_len += 2;
+            if (hit_left) {
+                node_idx = left_idx;
+                continue;
+            }
+            if (hit_right) {
+                node_idx = right_idx;
+                continue;
+            }
         } else {
             const end_blas = node.min_blas_idx + node.blas_count;
             for (node.min_blas_idx..end_blas) |bb| {
                 intersectBlas(
                     ray,
                     &scene_tlas.blases[bb],
-                    inv_dir,
+                    slab,
                     shading,
                     sampler_type,
                     hit_out,
                 );
             }
         }
-    }
 
-    return hit_out.t < std.math.inf(F);
+        while (true) {
+            if (stack_len == 0) {
+                return hit_out.t < std.math.inf(F);
+            }
+            stack_len -= 1;
+            const next_entry = stack[stack_len];
+            if (next_entry.t_near <= hit_out.t) {
+                node_idx = next_entry.node_idx;
+                break;
+            }
+        }
+    }
 }
 
 pub fn intersectBlas(
     ray: ray_mod.Ray,
     mesh_blas: *const bvh.Blas,
-    inv_dir: Vec3F,
+    slab: RaySlabData,
     shading: types.ShadingType,
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
 ) void {
-    var stack: [types.max_bvh_stack]usize = undefined;
+    var root_t_near: F = undefined;
+    if (!intersectAABB(
+        mesh_blas.tree_nodes[0].bounding_box,
+        slab,
+        hit_out.t,
+        &root_t_near,
+    )) {
+        return;
+    }
+
+    var stack: [types.max_bvh_stack]TraversalEntry = undefined;
     var stack_len: usize = 0;
-    stack[stack_len] = 0;
-    stack_len += 1;
+    var node_idx: usize = 0;
 
     const nodes_per_elem = mesh_blas.element_type.nodesPerElem();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
@@ -454,44 +514,52 @@ pub fn intersectBlas(
     else
         undefined;
 
-    while (stack_len > 0) {
-        stack_len -= 1;
-        const node = &mesh_blas.tree_nodes[stack[stack_len]];
-
-        var node_t_near: F = undefined;
-        if (!intersectAABB(ray, node.bounding_box, inv_dir, &node_t_near)) {
-            continue;
-        }
-        if (node_t_near > hit_out.t) {
-            continue;
-        }
-
+    while (true) {
+        const node = &mesh_blas.tree_nodes[node_idx];
         if (node.left_child_idx) |left_idx| {
             const right_idx = left_idx + 1;
-            var t_near_left = std.math.inf(F);
-            var t_near_right = std.math.inf(F);
-            _ = intersectAABB(
-                ray,
+            var t_near_left: F = undefined;
+            var t_near_right: F = undefined;
+            const hit_left = intersectAABB(
                 mesh_blas.tree_nodes[left_idx].bounding_box,
-                inv_dir,
+                slab,
+                hit_out.t,
                 &t_near_left,
             );
-            _ = intersectAABB(
-                ray,
+            const hit_right = intersectAABB(
                 mesh_blas.tree_nodes[right_idx].bounding_box,
-                inv_dir,
+                slab,
+                hit_out.t,
                 &t_near_right,
             );
 
-            std.debug.assert(stack_len + 2 <= types.max_bvh_stack);
-            if (t_near_left <= t_near_right) {
-                stack[stack_len] = right_idx;
-                stack[stack_len + 1] = left_idx;
-            } else {
-                stack[stack_len] = left_idx;
-                stack[stack_len + 1] = right_idx;
+            if (hit_left and hit_right) {
+                std.debug.assert(stack_len < types.max_bvh_stack);
+                if (t_near_left <= t_near_right) {
+                    stack[stack_len] = .{
+                        .node_idx = right_idx,
+                        .t_near = t_near_right,
+                    };
+                    stack_len += 1;
+                    node_idx = left_idx;
+                } else {
+                    stack[stack_len] = .{
+                        .node_idx = left_idx,
+                        .t_near = t_near_left,
+                    };
+                    stack_len += 1;
+                    node_idx = right_idx;
+                }
+                continue;
             }
-            stack_len += 2;
+            if (hit_left) {
+                node_idx = left_idx;
+                continue;
+            }
+            if (hit_right) {
+                node_idx = right_idx;
+                continue;
+            }
         } else {
             for (0..node.element_count) |ll| {
                 const elem_idx = node.leaf_elem_offset + ll;
@@ -526,6 +594,18 @@ pub fn intersectBlas(
                 }
             }
         }
+
+        while (true) {
+            if (stack_len == 0) {
+                return;
+            }
+            stack_len -= 1;
+            const next_entry = stack[stack_len];
+            if (next_entry.t_near <= hit_out.t) {
+                node_idx = next_entry.node_idx;
+                break;
+            }
+        }
     }
 }
 
@@ -538,6 +618,14 @@ const InitialGuess = struct {
     gh: Vec2F = Vec2F.initZeros(),
     t: F = 0.0,
 };
+
+inline fn safeInvDir(dir_comp: F) F {
+    const eps_dir: F = if (F == f64) 1.0e-150 else 1.0e-18;
+    if (@abs(dir_comp) < eps_dir) {
+        return if (dir_comp < 0.0) -(1.0 / eps_dir) else (1.0 / eps_dir);
+    }
+    return 1.0 / dir_comp;
+}
 
 inline fn vec3Lerp(vec_a: Vec3F, vec_b: Vec3F, t_val: F) Vec3F {
     return vec_a.add(vec_b.sub(vec_a).mulScal(t_val));
