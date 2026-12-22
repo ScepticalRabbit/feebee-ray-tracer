@@ -1,0 +1,64 @@
+{
+  "image_width": 160,
+  "image_height": 90,
+  "frame_count": 1,
+  "samples": 2,
+  "min_samples": 1,
+  "adaptive_error_threshold": 0.0,
+  "shading": 0,
+  "texture_sampler": 0,
+  "max_depth": 15,
+  "min_refractive_depth": 4,
+  "refractive_index": 1.0003,
+  "background_color": [
+    0.7,
+    0.7,
+    0.7
+  ],
+  "grayscale": false,
+  "cameras": [
+    {
+      "center": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "pixel_00_center": [
+        -0.31151099925162146,
+        0.17436779203392647,
+        -1.0
+      ],
+      "pixel_spacing": [
+        0.003918377349076999,
+        0.0,
+        0.0,
+        -0.0,
+        -0.003918377349077,
+        -0.0
+      ],
+      "defocus_disc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "element_count": 400,
+      "nodes_per_element": 3,
+      "surface_type": 0,
+      "material": 4,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_0_coords.bin",
+      "normals_file": "mesh_0_normals.bin",
+      "colors_file": "mesh_0_colors.bin"
+    }
+  ]
+}

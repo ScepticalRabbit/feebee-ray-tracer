@@ -1,0 +1,709 @@
+// --------------------------------------------------------------------------------------
+// Feebee: A Native Zig Ray Tracer for Scientific Camera Simulation and DIC
+// Ported from C++ Feebee rtbvh.h / rtbvh.cpp
+//
+// Copyright (c) 2025-2026 The Computer Aided Validation Team
+// Licensed under the MIT License (see LICENSE file for details)
+// --------------------------------------------------------------------------------------
+const std = @import("std");
+const buildconfig = @import("buildconfig.zig");
+const F = buildconfig.F;
+const meshtypes = @import("meshtypes.zig");
+const types = @import("types.zig");
+
+// --------------------------------------------------------------------------------------
+// Public Constants & Public Types
+// --------------------------------------------------------------------------------------
+
+pub const num_sah_bins: usize = 16;
+pub const max_tlas_leaf_blases: usize = 2;
+
+pub const AABB = struct {
+    corner_min: [3]F = .{ std.math.inf(F), std.math.inf(F), std.math.inf(F) },
+    corner_max: [3]F = .{ -std.math.inf(F), -std.math.inf(F), -std.math.inf(F) },
+
+    pub fn initEmpty() AABB {
+        return .{};
+    }
+
+    pub fn buildForElement(
+        self: *AABB,
+        element_node_coords: []const F,
+        nodes_per_elem: usize,
+    ) void {
+        for (0..nodes_per_elem) |nn| {
+            const base = nn * types.node_coords_dim;
+            for (0..3) |ii| {
+                const val = element_node_coords[base + ii];
+                self.corner_min[ii] = @min(self.corner_min[ii], val);
+                self.corner_max[ii] = @max(self.corner_max[ii], val);
+            }
+        }
+    }
+
+    pub fn expandToIncludePoint(self: *AABB, point: [3]F) void {
+        for (0..3) |ii| {
+            self.corner_min[ii] = @min(self.corner_min[ii], point[ii]);
+            self.corner_max[ii] = @max(self.corner_max[ii], point[ii]);
+        }
+    }
+
+    pub fn expandToIncludeAABB(self: *AABB, other: AABB) void {
+        for (0..3) |ii| {
+            self.corner_min[ii] = @min(self.corner_min[ii], other.corner_min[ii]);
+            self.corner_max[ii] = @max(self.corner_max[ii], other.corner_max[ii]);
+        }
+    }
+
+    pub inline fn axisExtent(self: AABB, axis: usize) F {
+        const diff = self.corner_max[axis] - self.corner_min[axis];
+        return if (diff < 0.0) 0.0 else diff;
+    }
+
+    pub inline fn surfaceArea(self: AABB) F {
+        const dx = self.axisExtent(0);
+        const dy = self.axisExtent(1);
+        const dz = self.axisExtent(2);
+        return 2.0 * (dz * dy + dy * dx + dz * dx);
+    }
+
+    pub fn expand(self: *AABB, relative_buffer: F, minimum_buffer: F) void {
+        const dx = self.corner_max[0] - self.corner_min[0];
+        const dy = self.corner_max[1] - self.corner_min[1];
+        const dz = self.corner_max[2] - self.corner_min[2];
+        const max_extent = @max(dx, @max(dy, dz));
+        const buffer = @max(relative_buffer * max_extent, minimum_buffer);
+        for (0..3) |ii| {
+            self.corner_min[ii] -= buffer;
+            self.corner_max[ii] += buffer;
+        }
+    }
+};
+
+pub const BlasNode = struct {
+    bounding_box: AABB = .{},
+    /// Offset (in elements) into `Blas.leaf_*` arrays when this is a leaf.
+    leaf_elem_offset: usize = 0,
+    element_count: usize = 0,
+    /// Index of left child (`right = left + 1`), or `null` if leaf.
+    left_child_idx: ?usize = null,
+};
+
+pub const Blas = struct {
+    tree_nodes: []BlasNode,
+    /// Reordered leaf-contiguous nodal coordinates `[total_elems * nodes_per_elem * 3]`.
+    leaf_coords: []F,
+    /// Reordered leaf-contiguous nodal normals `[total_elems * nodes_per_elem * 3]`.
+    leaf_normals: []F,
+    /// Reordered leaf-contiguous solid colors `[total_elems * 3]` or UVs
+    /// `[total_elems * nodes_per_elem * 2]`.
+    leaf_attrs: []F,
+    bounding_box: AABB,
+    element_type: meshtypes.ElementType,
+    surface_type: types.SurfaceType,
+    material: types.MaterialType,
+    object_type: types.ObjectType,
+    texture: types.Texture,
+    refractive_index: F,
+    thickness: F,
+    priority: i32,
+    blas_idx: i32,
+
+    pub fn deinit(self: *Blas, outer_alloc: std.mem.Allocator) void {
+        outer_alloc.free(self.tree_nodes);
+        outer_alloc.free(self.leaf_coords);
+        outer_alloc.free(self.leaf_normals);
+        outer_alloc.free(self.leaf_attrs);
+    }
+};
+
+pub const TlasNode = struct {
+    bounding_box: AABB = .{},
+    blas_count: usize = 0,
+    left_child_idx: ?usize = null,
+    min_blas_idx: usize = 0,
+};
+
+pub const Tlas = struct {
+    blases: []Blas,
+    tlas_nodes: []TlasNode,
+
+    pub fn deinit(self: *Tlas, outer_alloc: std.mem.Allocator) void {
+        for (self.blases) |*blas| {
+            blas.deinit(outer_alloc);
+        }
+        outer_alloc.free(self.blases);
+        outer_alloc.free(self.tlas_nodes);
+    }
+};
+
+const Bin = struct {
+    bounding_box: AABB = .{},
+    element_count: usize = 0,
+};
+
+const BuildTask = struct {
+    element_count: usize,
+    node_idx: usize,
+    min_element_idx: usize,
+};
+
+// --------------------------------------------------------------------------------------
+// Public Entry-Point Functions
+// --------------------------------------------------------------------------------------
+
+pub fn buildAccelerationStructures(
+    outer_alloc: std.mem.Allocator,
+    scene: *const types.SceneDescriptor,
+    frame_idx: usize,
+) !Tlas {
+    var local_arena = std.heap.ArenaAllocator.init(outer_alloc);
+    defer local_arena.deinit();
+    const local_alloc = local_arena.allocator();
+
+    const mesh_count = scene.meshes.len;
+    var temp_blases = try local_alloc.alloc(Blas, mesh_count);
+    var built_count: usize = 0;
+    errdefer {
+        for (0..built_count) |ii| {
+            temp_blases[ii].deinit(outer_alloc);
+        }
+    }
+
+    var blas_aabbs = try local_alloc.alloc(AABB, mesh_count);
+    var blas_centroids = try local_alloc.alloc([3]F, mesh_count);
+    var blas_indices = try local_alloc.alloc(usize, mesh_count);
+
+    for (scene.meshes, 0..) |mesh, mm| {
+        temp_blases[mm] = try buildSingleBlas(
+            outer_alloc,
+            local_alloc,
+            &mesh,
+            frame_idx,
+            @intCast(mm),
+        );
+        built_count += 1;
+        blas_aabbs[mm] = temp_blases[mm].bounding_box;
+        blas_centroids[mm] = computeBoxCentroid(blas_aabbs[mm]);
+        blas_indices[mm] = mm;
+    }
+
+    var tlas_nodes_list: std.ArrayList(TlasNode) = .empty;
+    defer tlas_nodes_list.deinit(local_alloc);
+
+    try buildTlasNodes(
+        local_alloc,
+        blas_centroids,
+        blas_aabbs,
+        blas_indices,
+        &tlas_nodes_list,
+    );
+
+    const blases_out = try outer_alloc.alloc(Blas, mesh_count);
+    errdefer outer_alloc.free(blases_out);
+
+    for (0..mesh_count) |ii| {
+        const orig_idx = blas_indices[ii];
+        blases_out[ii] = temp_blases[orig_idx];
+        blases_out[ii].blas_idx = @intCast(ii);
+    }
+
+    const tlas_nodes_out = try outer_alloc.dupe(TlasNode, tlas_nodes_list.items);
+    return .{
+        .blases = blases_out,
+        .tlas_nodes = tlas_nodes_out,
+    };
+}
+
+// --------------------------------------------------------------------------------------
+// Private Helper Functions
+// --------------------------------------------------------------------------------------
+
+fn computeElementCentroid(
+    element_coords: []const F,
+    nodes_per_elem: usize,
+) [3]F {
+    var sum = [3]F{ 0.0, 0.0, 0.0 };
+    for (0..nodes_per_elem) |nn| {
+        const base = nn * types.node_coords_dim;
+        sum[0] += element_coords[base + 0];
+        sum[1] += element_coords[base + 1];
+        sum[2] += element_coords[base + 2];
+    }
+    const inv_n: F = 1.0 / @as(F, @floatFromInt(nodes_per_elem));
+    return .{ sum[0] * inv_n, sum[1] * inv_n, sum[2] * inv_n };
+}
+
+fn computeBoxCentroid(box: AABB) [3]F {
+    return .{
+        0.5 * (box.corner_min[0] + box.corner_max[0]),
+        0.5 * (box.corner_min[1] + box.corner_max[1]),
+        0.5 * (box.corner_min[2] + box.corner_max[2]),
+    };
+}
+
+fn createNodeAABB(
+    aabbs: []const AABB,
+    indices: []const usize,
+    min_idx: usize,
+    count: usize,
+) AABB {
+    var box = AABB.initEmpty();
+    for (min_idx..(min_idx + count)) |ii| {
+        box.expandToIncludeAABB(aabbs[indices[ii]]);
+    }
+    return box;
+}
+
+fn sahCostFull(
+    left_count: usize,
+    right_count: usize,
+    left_bounds: AABB,
+    right_bounds: AABB,
+    parent_bounds: AABB,
+) F {
+    const cost_traversal: F = 1.0;
+    const cost_intersection: F = 2.0;
+    const area_parent = parent_bounds.surfaceArea();
+    const area_left = left_bounds.surfaceArea();
+    const area_right = right_bounds.surfaceArea();
+    const left_f: F = @floatFromInt(left_count);
+    const right_f: F = @floatFromInt(right_count);
+    return cost_traversal + cost_intersection *
+        ((area_left / area_parent) * left_f + (area_right / area_parent) * right_f);
+}
+
+fn binnedSahSplit(
+    task: BuildTask,
+    centroids: []const [3]F,
+    aabbs: []const AABB,
+    indices: []const usize,
+    out_split_axis: *usize,
+    out_split_pos: *F,
+) bool {
+    if (task.element_count <= 2) {
+        return false;
+    }
+
+    const end_idx = task.min_element_idx + task.element_count;
+    var centroid_bounds = AABB.initEmpty();
+    for (task.min_element_idx..end_idx) |ii| {
+        centroid_bounds.expandToIncludePoint(centroids[indices[ii]]);
+    }
+
+    var best_axis: usize = 0;
+    var axis_extent = centroid_bounds.axisExtent(0);
+    for (1..3) |ax| {
+        const ext = centroid_bounds.axisExtent(ax);
+        if (ext > axis_extent) {
+            best_axis = ax;
+            axis_extent = ext;
+        }
+    }
+    out_split_axis.* = best_axis;
+
+    if (axis_extent == 0.0) {
+        out_split_pos.* = centroid_bounds.corner_min[best_axis];
+        return true;
+    }
+
+    var bins: [num_sah_bins]Bin = @splat(.{});
+    const inv_extent: F = 1.0 / axis_extent;
+    const bins_f: F = @floatFromInt(num_sah_bins);
+
+    for (task.min_element_idx..end_idx) |ii| {
+        const elem_idx = indices[ii];
+        const t_val = (centroids[elem_idx][best_axis] -
+            centroid_bounds.corner_min[best_axis]) * inv_extent;
+        var bin_id: usize = @intFromFloat(@max(@as(F, 0.0), t_val * bins_f));
+        if (bin_id >= num_sah_bins) {
+            bin_id = num_sah_bins - 1;
+        }
+        bins[bin_id].element_count += 1;
+        bins[bin_id].bounding_box.expandToIncludeAABB(aabbs[elem_idx]);
+    }
+
+    var left_count: [num_sah_bins]usize = undefined;
+    var right_count: [num_sah_bins]usize = undefined;
+    var left_bounds: [num_sah_bins]AABB = undefined;
+    var right_bounds: [num_sah_bins]AABB = undefined;
+
+    var acc_left_box = AABB.initEmpty();
+    var acc_left_count: usize = 0;
+    for (0..num_sah_bins) |ii| {
+        if (bins[ii].element_count > 0) {
+            acc_left_box.expandToIncludeAABB(bins[ii].bounding_box);
+        }
+        acc_left_count += bins[ii].element_count;
+        left_bounds[ii] = acc_left_box;
+        left_count[ii] = acc_left_count;
+    }
+
+    var acc_right_box = AABB.initEmpty();
+    var acc_right_count: usize = 0;
+    var rev: usize = num_sah_bins;
+    while (rev > 0) {
+        rev -= 1;
+        if (bins[rev].element_count > 0) {
+            acc_right_box.expandToIncludeAABB(bins[rev].bounding_box);
+        }
+        acc_right_count += bins[rev].element_count;
+        right_bounds[rev] = acc_right_box;
+        right_count[rev] = acc_right_count;
+    }
+
+    var best_cost = std.math.inf(F);
+    var best_split_bin: ?usize = null;
+    const parent_aabb = createNodeAABB(
+        aabbs,
+        indices,
+        task.min_element_idx,
+        task.element_count,
+    );
+
+    for (0..(num_sah_bins - 1)) |ii| {
+        const l_size = left_count[ii];
+        const r_size = right_count[ii + 1];
+        if (l_size == 0 or r_size == 0) continue;
+        const cost = sahCostFull(
+            l_size,
+            r_size,
+            left_bounds[ii],
+            right_bounds[ii + 1],
+            parent_aabb,
+        );
+        if (cost < best_cost) {
+            best_cost = cost;
+            best_split_bin = ii;
+        }
+    }
+
+    if (best_split_bin) |split_bin| {
+        const bin_width = axis_extent / bins_f;
+        const split_idx_f: F = @floatFromInt(split_bin + 1);
+        out_split_pos.* = centroid_bounds.corner_min[best_axis] + bin_width * split_idx_f;
+        return true;
+    }
+
+    out_split_pos.* = centroid_bounds.corner_min[best_axis] + axis_extent * 0.5;
+    return true;
+}
+
+fn splitBvhNode(
+    task: BuildTask,
+    centroids: []const [3]F,
+    aabbs: []const AABB,
+    indices: []usize,
+    out_left_count: *usize,
+) bool {
+    var split_axis: usize = 0;
+    var split_pos: F = 0.0;
+    if (!binnedSahSplit(task, centroids, aabbs, indices, &split_axis, &split_pos)) {
+        return false;
+    }
+
+    const begin = task.min_element_idx;
+    var end = begin + task.element_count;
+    var mid = begin;
+
+    while (mid < end) {
+        const elem_idx = indices[mid];
+        if (centroids[elem_idx][split_axis] < split_pos) {
+            mid += 1;
+        } else {
+            end -= 1;
+            std.mem.swap(usize, &indices[mid], &indices[end]);
+        }
+    }
+
+    const left_count = mid - begin;
+    const right_count = task.element_count - left_count;
+    out_left_count.* = left_count;
+    if (left_count == 0 or right_count == 0) {
+        return false;
+    }
+    return true;
+}
+
+fn buildSingleBlas(
+    outer_alloc: std.mem.Allocator,
+    local_alloc: std.mem.Allocator,
+    mesh: *const types.MeshDescriptor,
+    frame_idx: usize,
+    blas_idx: i32,
+) !Blas {
+    const elem_count = mesh.element_count;
+    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const coords_per_elem = nodes_per_elem * types.node_coords_dim;
+    const frame_coord_stride = elem_count * coords_per_elem;
+    const frame_coord_base = frame_idx * frame_coord_stride;
+
+    var elem_aabbs = try local_alloc.alloc(AABB, elem_count);
+    var elem_centroids = try local_alloc.alloc([3]F, elem_count);
+    var elem_indices = try local_alloc.alloc(usize, elem_count);
+    var mesh_aabb = AABB.initEmpty();
+
+    for (0..elem_count) |ee| {
+        const start = frame_coord_base + ee * coords_per_elem;
+        const elem_slice = mesh.coordinates[start .. start + coords_per_elem];
+        var box = AABB.initEmpty();
+        box.buildForElement(elem_slice, nodes_per_elem);
+        box.expand(0.1, buildconfig.tol.aabb_min_buffer);
+        elem_aabbs[ee] = box;
+        elem_centroids[ee] = computeElementCentroid(elem_slice, nodes_per_elem);
+        elem_indices[ee] = ee;
+        mesh_aabb.expandToIncludeAABB(box);
+    }
+
+    var nodes_list: std.ArrayList(BlasNode) = .empty;
+    var node_min_idx: std.ArrayList(usize) = .empty;
+    var stack: std.ArrayList(BuildTask) = .empty;
+
+    try nodes_list.ensureTotalCapacity(local_alloc, elem_count * 2);
+    try node_min_idx.ensureTotalCapacity(local_alloc, elem_count * 2);
+
+    try nodes_list.append(local_alloc, .{
+        .bounding_box = createNodeAABB(elem_aabbs, elem_indices, 0, elem_count),
+        .element_count = elem_count,
+        .left_child_idx = null,
+    });
+    try node_min_idx.append(local_alloc, 0);
+    try stack.append(local_alloc, .{
+        .element_count = elem_count,
+        .node_idx = 0,
+        .min_element_idx = 0,
+    });
+
+    while (stack.items.len > 0) {
+        const task = stack.pop().?;
+        const node_idx = task.node_idx;
+        const min_elem = task.min_element_idx;
+        const count = task.element_count;
+
+        if (count <= types.max_elements_per_leaf) {
+            nodes_list.items[node_idx].element_count = count;
+            nodes_list.items[node_idx].bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                min_elem,
+                count,
+            );
+            nodes_list.items[node_idx].left_child_idx = null;
+            continue;
+        }
+
+        var left_count: usize = 0;
+        if (!splitBvhNode(task, elem_centroids, elem_aabbs, elem_indices, &left_count)) {
+            nodes_list.items[node_idx].element_count = count;
+            nodes_list.items[node_idx].bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                min_elem,
+                count,
+            );
+            nodes_list.items[node_idx].left_child_idx = null;
+            continue;
+        }
+
+        const left_child_idx = nodes_list.items.len;
+        const right_child_idx = left_child_idx + 1;
+        const right_count = count - left_count;
+        const right_min_elem = min_elem + left_count;
+
+        try node_min_idx.append(local_alloc, min_elem);
+        try node_min_idx.append(local_alloc, right_min_elem);
+
+        try nodes_list.append(local_alloc, .{
+            .bounding_box = createNodeAABB(elem_aabbs, elem_indices, min_elem, left_count),
+            .element_count = left_count,
+            .left_child_idx = null,
+        });
+        try nodes_list.append(local_alloc, .{
+            .bounding_box = createNodeAABB(
+                elem_aabbs,
+                elem_indices,
+                right_min_elem,
+                right_count,
+            ),
+            .element_count = right_count,
+            .left_child_idx = null,
+        });
+
+        nodes_list.items[node_idx].left_child_idx = left_child_idx;
+        nodes_list.items[node_idx].element_count = 0;
+
+        try stack.append(local_alloc, .{
+            .element_count = right_count,
+            .node_idx = right_child_idx,
+            .min_element_idx = right_min_elem,
+        });
+        try stack.append(local_alloc, .{
+            .element_count = left_count,
+            .node_idx = left_child_idx,
+            .min_element_idx = min_elem,
+        });
+    }
+
+    const attrs_per_elem: usize = switch (mesh.surface_type) {
+        .solid_color => types.node_coords_dim,
+        .texture => nodes_per_elem * types.uv_coords_dim,
+    };
+
+    const tree_nodes = try outer_alloc.dupe(BlasNode, nodes_list.items);
+    errdefer outer_alloc.free(tree_nodes);
+
+    const leaf_coords = try outer_alloc.alloc(F, elem_count * coords_per_elem);
+    errdefer outer_alloc.free(leaf_coords);
+
+    const leaf_normals = try outer_alloc.alloc(F, elem_count * coords_per_elem);
+    errdefer outer_alloc.free(leaf_normals);
+
+    const leaf_attrs = try outer_alloc.alloc(F, elem_count * attrs_per_elem);
+    errdefer outer_alloc.free(leaf_attrs);
+
+    const frame_color_base = frame_idx * elem_count * types.node_coords_dim;
+    var cursor_elem: usize = 0;
+    for (tree_nodes, 0..) |*node, ni| {
+        if (node.left_child_idx != null) continue;
+        node.leaf_elem_offset = cursor_elem;
+        const min_elem = node_min_idx.items[ni];
+        for (0..node.element_count) |ll| {
+            const orig_elem = elem_indices[min_elem + ll];
+            const dst_coord = (cursor_elem + ll) * coords_per_elem;
+            const src_coord = frame_coord_base + orig_elem * coords_per_elem;
+            @memcpy(
+                leaf_coords[dst_coord .. dst_coord + coords_per_elem],
+                mesh.coordinates[src_coord .. src_coord + coords_per_elem],
+            );
+            @memcpy(
+                leaf_normals[dst_coord .. dst_coord + coords_per_elem],
+                mesh.normals[src_coord .. src_coord + coords_per_elem],
+            );
+
+            const dst_attr = (cursor_elem + ll) * attrs_per_elem;
+            switch (mesh.surface_type) {
+                .solid_color => {
+                    const src_col = frame_color_base + orig_elem * types.node_coords_dim;
+                    @memcpy(
+                        leaf_attrs[dst_attr .. dst_attr + types.node_coords_dim],
+                        mesh.colors[src_col .. src_col + types.node_coords_dim],
+                    );
+                },
+                .texture => {
+                    const src_uv = orig_elem * attrs_per_elem;
+                    @memcpy(
+                        leaf_attrs[dst_attr .. dst_attr + attrs_per_elem],
+                        mesh.uvs[src_uv .. src_uv + attrs_per_elem],
+                    );
+                },
+            }
+        }
+        cursor_elem += node.element_count;
+    }
+
+    return .{
+        .tree_nodes = tree_nodes,
+        .leaf_coords = leaf_coords,
+        .leaf_normals = leaf_normals,
+        .leaf_attrs = leaf_attrs,
+        .bounding_box = mesh_aabb,
+        .element_type = mesh.element_type,
+        .surface_type = mesh.surface_type,
+        .material = mesh.material,
+        .object_type = mesh.object_type,
+        .texture = mesh.texture,
+        .refractive_index = mesh.refractive_index,
+        .thickness = mesh.thickness,
+        .priority = mesh.priority,
+        .blas_idx = blas_idx,
+    };
+}
+
+fn buildTlasNodes(
+    local_alloc: std.mem.Allocator,
+    centroids: []const [3]F,
+    aabbs: []const AABB,
+    indices: []usize,
+    tlas_nodes: *std.ArrayList(TlasNode),
+) !void {
+    const mesh_count = indices.len;
+    try tlas_nodes.append(local_alloc, .{
+        .bounding_box = createNodeAABB(aabbs, indices, 0, mesh_count),
+        .blas_count = mesh_count,
+        .left_child_idx = null,
+        .min_blas_idx = 0,
+    });
+
+    var stack: std.ArrayList(BuildTask) = .empty;
+    try stack.append(local_alloc, .{
+        .element_count = mesh_count,
+        .node_idx = 0,
+        .min_element_idx = 0,
+    });
+
+    while (stack.items.len > 0) {
+        const task = stack.pop().?;
+        const node_idx = task.node_idx;
+        const min_blas = task.min_element_idx;
+        const count = task.element_count;
+
+        if (count <= max_tlas_leaf_blases) {
+            tlas_nodes.items[node_idx].min_blas_idx = min_blas;
+            tlas_nodes.items[node_idx].blas_count = count;
+            tlas_nodes.items[node_idx].bounding_box = createNodeAABB(
+                aabbs,
+                indices,
+                min_blas,
+                count,
+            );
+            tlas_nodes.items[node_idx].left_child_idx = null;
+            continue;
+        }
+
+        var left_count: usize = 0;
+        if (!splitBvhNode(task, centroids, aabbs, indices, &left_count)) {
+            tlas_nodes.items[node_idx].min_blas_idx = min_blas;
+            tlas_nodes.items[node_idx].blas_count = count;
+            tlas_nodes.items[node_idx].bounding_box = createNodeAABB(
+                aabbs,
+                indices,
+                min_blas,
+                count,
+            );
+            tlas_nodes.items[node_idx].left_child_idx = null;
+            continue;
+        }
+
+        const left_child_idx = tlas_nodes.items.len;
+        const right_child_idx = left_child_idx + 1;
+        const right_count = count - left_count;
+        const right_min_blas = min_blas + left_count;
+
+        try tlas_nodes.append(local_alloc, .{
+            .bounding_box = createNodeAABB(aabbs, indices, min_blas, left_count),
+            .blas_count = left_count,
+            .left_child_idx = null,
+            .min_blas_idx = min_blas,
+        });
+        try tlas_nodes.append(local_alloc, .{
+            .bounding_box = createNodeAABB(aabbs, indices, right_min_blas, right_count),
+            .blas_count = right_count,
+            .left_child_idx = null,
+            .min_blas_idx = right_min_blas,
+        });
+
+        tlas_nodes.items[node_idx].left_child_idx = left_child_idx;
+        tlas_nodes.items[node_idx].blas_count = 0;
+
+        try stack.append(local_alloc, .{
+            .element_count = right_count,
+            .node_idx = right_child_idx,
+            .min_element_idx = right_min_blas,
+        });
+        try stack.append(local_alloc, .{
+            .element_count = left_count,
+            .node_idx = left_child_idx,
+            .min_element_idx = min_blas,
+        });
+    }
+}

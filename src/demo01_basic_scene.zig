@@ -1,0 +1,20 @@
+// --------------------------------------------------------------------------------------
+// Feebee: A Native Zig Ray Tracer for Scientific Camera Simulation and DIC
+//
+// Copyright (c) 2025-2026 The Computer Aided Validation Team
+// Licensed under the MIT License (see LICENSE file for details)
+// --------------------------------------------------------------------------------------
+const std = @import("std");
+const demo_common = @import("demo_common.zig");
+
+pub fn main(init: std.process.Init) !void {
+    try demo_common.runExportedDemo(
+        init.gpa,
+        init.io,
+        "data/fast/ex3a_basic_fast",
+        "out/demo01_basic_scene",
+        .bmp_24bit,
+        .bit_8,
+        .rgb,
+    );
+}
