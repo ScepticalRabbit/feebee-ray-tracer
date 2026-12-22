@@ -80,15 +80,12 @@ pub inline fn sample(index_in: u64, dimension: u32, scramble: u64) F {
     std.debug.assert(dimension < num_dimensions);
     var idx = index_in;
     var result: u64 = scramble & matrix_mask;
-    var mat_idx: usize = @as(usize, dimension) * @as(usize, matrix_size);
+    const mat_base: usize = @as(usize, dimension) * @as(usize, matrix_size);
 
-    while (idx != 0) : ({
-        idx >>= 1;
-        mat_idx += 1;
-    }) {
-        if ((idx & 1) != 0) {
-            result ^= std.mem.littleToNative(u64, sobol_matrices[mat_idx]);
-        }
+    while (idx != 0) {
+        const bit_pos: usize = @intCast(@ctz(idx));
+        result ^= std.mem.littleToNative(u64, sobol_matrices[mat_base + bit_pos]);
+        idx &= idx - 1;
     }
 
     const val_f64: f64 = @as(f64, @floatFromInt(result)) * inv_two_pow_52;

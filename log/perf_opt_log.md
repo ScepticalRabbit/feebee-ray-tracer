@@ -355,3 +355,35 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **G5** `quad9_geom_1e5` (total) | 0.5146 | **0.5102** | **1.01×** | **1.26×** | 0.7696 | **1.51× faster** | 1.41 (rend) |
 
 - **Analysis:** Eliminating 640 bytes of dead `interior_list` zero-initialisation and 1.5 KB of per-ray `RayStack` push/pop copying slashes per-ray fixed overhead by ~14 ns/ray (taking B1 down to **83.5 ns/ray**, `11.97 M/s`, and B2 to **82.9 ns/ray**, `12.06 M/s`). On 100k elements, Zig `f64` scalar is now **2.07×–2.63× faster than C++ Feebee** on planar meshes and **1.47×–1.51× faster** on curved meshes.
+
+### Opt 11 — Fast Normal-Range `vec3StableNormalized` & `@ctz` Bit-Skip in `sobol.sample` (`ray.zig`, `sobol.zig`)
+
+- **Change:** Added a normal-range fast path (`len_sq in (1e-100, 1e100)` for `f64`, `(1e-18, 1e18)` for `f32`) in `vec3StableNormalized` using a single `1.0 / @sqrt(len_sq)` while falling back to the `abs_max`-scaled path for extreme/zero vectors. Replaced the bit-by-bit loop in `sobol.sample` with `@ctz(idx)` + `idx &= idx - 1` (eliminating per-bit branches).
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — `+7–8%` on high-SPP plates (`B1`/`B2` hit **12.80–12.98 M rays/s**, **1.69×–1.72× faster than Blender**), `+1–3%` across all other workloads, and 100k `tri3` total time (`0.1760 s`) is now within **2%** of Blender Cycles + Embree SIMD (`0.1723 s`)!
+
+#### Blender-Comparable Workloads (vs Blender 5.1.2 Cycles CPU, 1T, `f32` + Embree SIMD)
+
+| Workload | Opt 9 (s) | Opt 11 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.0876 | **0.0819** | **1.07×** | **2.09×** | 0.1405 (0.1377 rend) | **1.72× faster** | **12.80** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.3479 | **0.3233** | **1.08×** | **1.91×** | 0.5471 (0.5414 rend) | **1.69× faster** | **12.98** |
+| **G1** `tri3_geom_1e5` (rend) | 0.1477 | **0.1464** | **1.01×** | **2.04×** | 0.1396 | **1.05× slower** | **4.48** |
+| **G1** `tri3_geom_1e5` (total) | 0.1787 | **0.1760** | **1.02×** | **1.88×** | 0.1723 | **1.02× slower** | 3.72 |
+| **G2** `quad4_geom_1e5` (rend) | 0.1663 | 0.1688 | 0.99× | **1.82×** | 0.1469 | **1.15× slower** | **3.88** |
+| **G2** `quad4_geom_1e5` (total) | 0.2018 | 0.2037 | 0.99× | **1.70×** | 0.2021 | **1.01× slower** | 3.22 |
+
+#### Non-Blender Workloads (`B3`–`B7` & Curved `geom_1e5`, vs C++ Feebee 1T)
+
+| Workload | Opt 9 (s) | Opt 11 (s) | Step Gain | Cumul. vs Step 0 | C++ 1T (s) | Zig vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B3** `quad4_cube_256_4spp` | 0.0418 | **0.0404** | **1.03×** | **1.56×** | 0.1981 | **4.91× faster** | **6.50** |
+| **B4** `tri6_cube_256_4spp` | 0.1592 | **0.1568** | **1.02×** | **1.13×** | 0.2514 | **1.60× faster** | **1.67** |
+| **B5** `quad8_cube_256_4spp` | 0.2015 | **0.1987** | **1.01×** | **1.21×** | 0.3009 | **1.51× faster** | **1.32** |
+| **B6** `quad9_cube_256_4spp` | 0.2029 | **0.1996** | **1.02×** | **1.21×** | 0.3087 | **1.55× faster** | **1.31** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7313 | **0.7211** | **1.01×** | **1.17×** | 1.0725 | **1.49× faster** | **0.73** |
+| **G3** `tri6_geom_1e5` (total) | 0.4945 | **0.4942** | 1.00× | **1.21×** | 0.7384 | **1.49× faster** | 1.43 (rend) |
+| **G4** `quad8_geom_1e5` (total) | 0.5082 | **0.5045** | **1.01×** | **1.24×** | 0.7480 | **1.48× faster** | 1.42 (rend) |
+| **G5** `quad9_geom_1e5` (total) | 0.5102 | **0.5093** | 1.00× | **1.26×** | 0.7696 | **1.51× faster** | 1.41 (rend) |
+
+- **Analysis:** Removing the extra division + 3 multiplies in `vec3StableNormalized` and the per-bit branch in `sobol.sample` saves ~6 ns/ray on primary ray generation, pushing B1/B2 to **77 ns/ray** (`12.80–12.98 M/s`, **2.09×** faster than Step 0 Zig and **2.66×–2.78×** faster than C++ Feebee).

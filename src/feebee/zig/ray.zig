@@ -59,6 +59,12 @@ pub inline fn vec3Norm(vec_in: Vec3F) F {
 /// Stable normalization matching Eigen's `stableNormalized()` (avoids overflow/underflow
 /// and returns zero vector if norm is zero).
 pub inline fn vec3StableNormalized(vec_in: Vec3F) Vec3F {
+    const len_sq = vec3NormSq(vec_in);
+    const min_normal_sq: F = if (F == f64) 1.0e-100 else 1.0e-18;
+    const max_normal_sq: F = if (F == f64) 1.0e100 else 1.0e18;
+    if (len_sq > min_normal_sq and len_sq < max_normal_sq) {
+        return vec_in.mulScal(1.0 / @sqrt(len_sq));
+    }
     const abs_max = @max(
         @abs(vec_in.vec[0]),
         @max(@abs(vec_in.vec[1]), @abs(vec_in.vec[2])),
