@@ -472,12 +472,17 @@ fn buildSingleBlas(
     var elem_indices = try local_alloc.alloc(usize, elem_count);
     var mesh_aabb = AABB.initEmpty();
 
+    const aabb_rel_buffer: F = switch (mesh.element_type) {
+        .tri3, .quad4 => 0.0,
+        .tri6, .quad8, .quad9 => 0.1,
+    };
+
     for (0..elem_count) |ee| {
         const start = frame_coord_base + ee * coords_per_elem;
         const elem_slice = mesh.coordinates[start .. start + coords_per_elem];
         var box = AABB.initEmpty();
         box.buildForElement(elem_slice, nodes_per_elem);
-        box.expand(0.1, buildconfig.tol.aabb_min_buffer);
+        box.expand(aabb_rel_buffer, buildconfig.tol.aabb_min_buffer);
         elem_aabbs[ee] = box;
         elem_centroids[ee] = computeElementCentroid(elem_slice, nodes_per_elem);
         elem_indices[ee] = ee;

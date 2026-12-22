@@ -132,3 +132,32 @@ Measured via `~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_blender_geom.py` (
 | **quad4** | 99,856 | 0.1501 (4.37 M/s) | 0.1947 (3.37 M/s) | 0.2484 (2.64 M/s) | 0.2831 (2.31 M/s) | 1.65× slower | 1.45× slower |
 
 *(Note: Blender triangulates `quad4` to 199,712 triangles internally and does not natively support quadratic `tri6`/`quad8`/`quad9` without tessellation.)*
+
+### Opt 3 — Tighten Planar Element AABB Expansion (`bvh.zig`)
+
+- **Change:** Set `aabb_rel_buffer = 0.0` for `.tri3` and `.quad4` (retaining `aabb_min_buffer = 1e-9` for axis-aligned degenerate planes), while keeping `0.1` relative expansion for curved `.tri6`, `.quad8`, `.quad9`.
+- **Parity:** `zig build test-unit` and `zig build test-fast -Doptimize=ReleaseFast` — **PASS**. `geom_1e5` checksum `0.500000` exact match.
+- **Outcome:** **KEPT** — huge `1.13×–1.16×` single-step speedup on every planar `TRI3` and `QUAD4` workload.
+
+#### Blender-Comparable Workloads (vs Blender 5.1.2 Cycles CPU, 1T, `f32` + Embree SIMD)
+
+| Workload | Opt 2 (s) | Opt 3 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1349 | **0.1166** | **1.16×** | **1.47×** | 0.1405 (0.1377 rend) | **1.20× faster** | **8.99** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.5504 | **0.4819** | **1.14×** | **1.28×** | 0.5471 (0.5414 rend) | **1.14× faster** | **8.70** |
+| **G1** `tri3_geom_1e5` (rend) | 0.2370 | **0.2035** | **1.16×** | **1.47×** | 0.1396 | 1.46× slower | **3.22** |
+| **G1** `tri3_geom_1e5` (total) | 0.2667 | **0.2338** | **1.14×** | **1.42×** | 0.1723 | 1.36× slower | 2.80 |
+| **G2** `quad4_geom_1e5` (rend) | 0.2484 | **0.2195** | **1.13×** | **1.40×** | 0.1469 | 1.49× slower | **2.99** |
+| **G2** `quad4_geom_1e5` (total) | 0.2831 | **0.2547** | **1.11×** | **1.36×** | 0.2021 | 1.26× slower | 2.57 |
+
+#### Non-Blender Workloads (vs C++ Feebee 1T)
+
+| Workload | Baseline (s) | Opt 3 (s) | Cumul. Gain | vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **B3** `quad4_cube_256_4spp` | 0.0628 | **0.0534** | **1.18×** | **3.71×** | **4.91** |
+| **B4** `tri6_cube_256_4spp` | 0.1765 | 0.1811 | 0.97× | 1.39× | 1.45 |
+| **B5** `quad8_cube_256_4spp` | 0.2406 | 0.2430 | 0.99× | 1.24× | 1.08 |
+| **B6** `quad9_cube_256_4spp` | 0.2407 | 0.2451 | 0.98× | 1.26× | 1.07 |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.8457 | 0.8538 | 0.99× | 1.26× | 0.61 |
+
+- **Analysis:** Removing the unnecessary `+10%` relative AABB inflation on flat `TRI3` and `QUAD4` elements eliminates sibling-box overlap across dense meshes, cutting false-positive BVH traversal and element tests. Zig (`f64` scalar) is now **1.14×–1.20× faster than Blender Cycles CPU (`f32` Embree)** on the 400-element plates (B1/B2), and within **1.26×–1.36× total** (`1.46×–1.49×` render-only) of Blender on the 100k-element plates!
