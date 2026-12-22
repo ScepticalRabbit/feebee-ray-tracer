@@ -193,3 +193,47 @@ Measured via `~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_blender_geom.py` (
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.8538 | **0.8239** | **1.04×** | **1.03×** | **1.30×** | **0.64** |
 
 - **Analysis:** Eliminating the two 5-way runtime switches inside `intersectBlas` (intersection + `overwriteHitAttributes`), erasing `ProjBasis` (`void`) on planar elements, and exposing comptime `GK.coords_per_elem` lets LLVM inline each element kernel cleanly with far lower register pressure. Even on 100k-element plates, our `f64` scalar binary BVH is now within **1.10×–1.16× total** (`1.21×–1.25×` render-only) of `f32` Embree SIMD in Blender Cycles!
+
+#### C++ Feebee (1T, `f64`) Reference on `geom_1e5` (`512 × 320`, `4 spp`)
+
+Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_cpp_geom.py` calling `cpp_render_scene` directly (pure C++ BVH + render, zero Python mesh-flattening overhead, exact `mean_px = 0.500000` match):
+
+| Elem | Elems | C++ Total (s) | C++ M/s |
+| :--- | ---: | ---: | ---: |
+| **tri3** | 100,352 | 0.3691 | 1.78 |
+| **quad4** | 99,856 | 0.5305 | 1.24 |
+| **tri6** | 100,352 | 0.7384 | 0.89 |
+| **quad8** | 99,856 | 0.7480 | 0.88 |
+| **quad9** | 99,856 | 0.7696 | 0.85 |
+
+### Opt 6 — Defer `overwriteHitElem` & `point_intersection` Until Post-Traversal (`intersect.zig`)
+
+- **Change:** Added a lightweight `ClosestHit` struct (`t`, `interp_coords`, `geometric_normal`, `mesh_blas`, `elem_idx`) tracked during TLAS/BLAS traversal. Removed `shading`, `sampler_type`, `hit_out`, `rayAtT`, and `overwriteHitElem` from `intersectBlasKernel`, calling `finalizeClosestHit` once at the end of `intersectTlas` on the single winning hit.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — `1.09×` step gain on 100k `tri3` (`4.23 M/s`, within `1.07×` total of Blender Embree SIMD and `2.00×` faster than C++ Feebee) and `1.04×` on 100k `quad4` (`1.04×` total of Blender, `2.51×` faster than C++ Feebee).
+
+#### Blender-Comparable Workloads (vs Blender 5.1.2 Cycles CPU, 1T, `f32` + Embree SIMD)
+
+| Workload | Opt 4 (s) | Opt 6 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1011 | 0.1048 | 0.96× | **1.63×** | 0.1405 (0.1377 rend) | **1.34× faster** | **10.01** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.4169 | **0.4129** | **1.01×** | **1.50×** | 0.5471 (0.5414 rend) | **1.33× faster** | **10.16** |
+| **G1** `tri3_geom_1e5` (rend) | 0.1692 | **0.1549** | **1.09×** | **1.93×** | 0.1396 | **1.11× slower** | **4.23** |
+| **G1** `tri3_geom_1e5` (total) | 0.1998 | **0.1847** | **1.08×** | **1.80×** | 0.1723 | **1.07× slower** | 3.55 |
+| **G2** `quad4_geom_1e5` (rend) | 0.1837 | **0.1762** | **1.04×** | **1.74×** | 0.1469 | **1.20× slower** | **3.72** |
+| **G2** `quad4_geom_1e5` (total) | 0.2215 | **0.2111** | **1.05×** | **1.64×** | 0.2021 | **1.04× slower** | 3.10 |
+
+#### Curved 100k-Element Meshes (`geom_1e5`, Total) & Cube Suite (`B3`–`B7`, vs C++ Feebee 1T)
+
+| Workload | Opt 4 (s) | Opt 6 (s) | Step Gain | Cumul. vs Step 0 | C++ 1T (s) | Zig vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G3** `tri6_geom_1e5` (total) | 0.4955 | **0.4812** | **1.03×** | **1.24×** | 0.7384 | **1.53× faster** | 1.47 (rend) |
+| **G4** `quad8_geom_1e5` (total) | 0.5190 | **0.5192** | 1.00× | **1.21×** | 0.7480 | **1.44× faster** | 1.38 (rend) |
+| **G5** `quad9_geom_1e5` (total) | 0.5316 | **0.5310** | 1.00× | **1.21×** | 0.7696 | **1.45× faster** | 1.35 (rend) |
+| **B3** `quad4_cube_256_4spp` | 0.0466 | 0.0479 | 0.97× | **1.31×** | 0.1981 | **4.13× faster** | 5.47 |
+| **B4** `tri6_cube_256_4spp` | 0.1687 | 0.1745 | 0.97× | 1.01× | 0.2514 | **1.44× faster** | 1.50 |
+| **B5** `quad8_cube_256_4spp` | 0.2329 | 0.2335 | 1.00× | 1.03× | 0.3009 | **1.29× faster** | 1.12 |
+| **B6** `quad9_cube_256_4spp` | 0.2389 | **0.2354** | **1.01×** | 1.02× | 0.3087 | **1.31× faster** | 1.11 |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.8239 | **0.8218** | **1.00×** | 1.03× | 1.0725 | **1.31× faster** | 0.64 |
+
+- **Analysis:** Even on single-layer unoccluded plates, hoisting `overwriteHitElem`, `rayAtT`, and `HitRecord` writes out of `intersectBlasKernel` trims live registers inside the traversal loop, delivering `+9%` on 100k `tri3` (`4.23 M/s`) and bringing total 100k-element time to within **4–7% of Blender Cycles + Embree SIMD** (`1.04×–1.07×`), while running **1.44×–2.51× faster than C++ Feebee** across all 5 element types!

@@ -74,6 +74,14 @@ const TraversalEntry = struct {
     t_near: F,
 };
 
+const ClosestHit = struct {
+    t: F = std.math.inf(F),
+    interp_coords: Vec3F = Vec3F.initZeros(),
+    geometric_normal: Vec3F = Vec3F.initZeros(),
+    mesh_blas: ?*const bvh.Blas = null,
+    elem_idx: usize = 0,
+};
+
 const max_hull_points: usize = 12;
 const eps_sub_det: F = 1.0e-12;
 const eps_t_min: F = 1.0e-7;
@@ -424,11 +432,12 @@ pub fn intersectTlas(
     hit_out: *types.HitRecord,
 ) bool {
     const slab = initRaySlabData(ray);
+    var best_hit = ClosestHit{ .t = hit_out.t };
     var root_t_near: F = undefined;
     if (!intersectAABB(
         scene_tlas.tlas_nodes[0].bounding_box,
         slab,
-        hit_out.t,
+        best_hit.t,
         &root_t_near,
     )) {
         return false;
@@ -448,13 +457,13 @@ pub fn intersectTlas(
             const hit_left = intersectAABB(
                 scene_tlas.tlas_nodes[left_idx].bounding_box,
                 slab,
-                hit_out.t,
+                best_hit.t,
                 &t_near_left,
             );
             const hit_right = intersectAABB(
                 scene_tlas.tlas_nodes[right_idx].bounding_box,
                 slab,
-                hit_out.t,
+                best_hit.t,
                 &t_near_right,
             );
 
@@ -493,20 +502,24 @@ pub fn intersectTlas(
                     ray,
                     &scene_tlas.blases[bb],
                     slab,
-                    shading,
-                    sampler_type,
-                    hit_out,
+                    &best_hit,
                 );
             }
         }
 
         while (true) {
             if (stack_len == 0) {
-                return hit_out.t < std.math.inf(F);
+                return finalizeClosestHit(
+                    ray,
+                    best_hit,
+                    shading,
+                    sampler_type,
+                    hit_out,
+                );
             }
             stack_len -= 1;
             const next_entry = stack[stack_len];
-            if (next_entry.t_near <= hit_out.t) {
+            if (next_entry.t_near <= best_hit.t) {
                 node_idx = next_entry.node_idx;
                 break;
             }
@@ -514,13 +527,42 @@ pub fn intersectTlas(
     }
 }
 
+fn finalizeClosestHit(
+    ray: ray_mod.Ray,
+    best_hit: ClosestHit,
+    shading: types.ShadingType,
+    sampler_type: types.TextureSampler,
+    hit_out: *types.HitRecord,
+) bool {
+    const win_blas = best_hit.mesh_blas orelse return false;
+    hit_out.t = best_hit.t;
+    hit_out.elem_interp_coords = best_hit.interp_coords;
+    hit_out.point_intersection = ray_mod.rayAtT(best_hit.t, ray);
+    hit_out.normal_surface = best_hit.geometric_normal;
+    hit_out.material = win_blas.material;
+    hit_out.object_type = win_blas.object_type;
+    hit_out.hit_blas_idx = win_blas.blas_idx;
+    hit_out.hit_blas_priority = win_blas.priority;
+    hit_out.refractive_index = win_blas.refractive_index;
+    hit_out.thickness = win_blas.thickness;
+    switch (win_blas.element_type) {
+        inline else => |elem_type| overwriteHitElem(
+            ElemKernel(elem_type).nodes_num,
+            win_blas,
+            best_hit.elem_idx,
+            shading,
+            sampler_type,
+            hit_out,
+        ),
+    }
+    return true;
+}
+
 pub fn intersectBlas(
     ray: ray_mod.Ray,
     mesh_blas: *const bvh.Blas,
     slab: RaySlabData,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
-    hit_out: *types.HitRecord,
+    best_hit: *ClosestHit,
 ) void {
     switch (mesh_blas.element_type) {
         inline else => |elem_type| intersectBlasKernel(
@@ -528,9 +570,7 @@ pub fn intersectBlas(
             ray,
             mesh_blas,
             slab,
-            shading,
-            sampler_type,
-            hit_out,
+            best_hit,
         ),
     }
 }
@@ -540,15 +580,13 @@ fn intersectBlasKernel(
     ray: ray_mod.Ray,
     mesh_blas: *const bvh.Blas,
     slab: RaySlabData,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
-    hit_out: *types.HitRecord,
+    best_hit: *ClosestHit,
 ) void {
     var root_t_near: F = undefined;
     if (!intersectAABB(
         mesh_blas.tree_nodes[0].bounding_box,
         slab,
-        hit_out.t,
+        best_hit.t,
         &root_t_near,
     )) {
         return;
@@ -569,13 +607,13 @@ fn intersectBlasKernel(
             const hit_left = intersectAABB(
                 mesh_blas.tree_nodes[left_idx].bounding_box,
                 slab,
-                hit_out.t,
+                best_hit.t,
                 &t_near_left,
             );
             const hit_right = intersectAABB(
                 mesh_blas.tree_nodes[right_idx].bounding_box,
                 slab,
-                hit_out.t,
+                best_hit.t,
                 &t_near_right,
             );
 
@@ -616,25 +654,12 @@ fn intersectBlasKernel(
                     mesh_blas.leaf_coords[base .. base + GK.coords_per_elem];
                 const elem_hit = GK.intersect(ray, proj_basis, elem_coords);
 
-                if (elem_hit.t < hit_out.t) {
-                    hit_out.t = elem_hit.t;
-                    hit_out.elem_interp_coords = elem_hit.interp_coords;
-                    hit_out.point_intersection = ray_mod.rayAtT(elem_hit.t, ray);
-                    hit_out.normal_surface = elem_hit.geometric_normal;
-                    hit_out.material = mesh_blas.material;
-                    hit_out.object_type = mesh_blas.object_type;
-                    hit_out.hit_blas_idx = mesh_blas.blas_idx;
-                    hit_out.hit_blas_priority = mesh_blas.priority;
-                    hit_out.refractive_index = mesh_blas.refractive_index;
-                    hit_out.thickness = mesh_blas.thickness;
-                    overwriteHitElem(
-                        GK.nodes_num,
-                        mesh_blas,
-                        elem_idx,
-                        shading,
-                        sampler_type,
-                        hit_out,
-                    );
+                if (elem_hit.t < best_hit.t) {
+                    best_hit.t = elem_hit.t;
+                    best_hit.interp_coords = elem_hit.interp_coords;
+                    best_hit.geometric_normal = elem_hit.geometric_normal;
+                    best_hit.mesh_blas = mesh_blas;
+                    best_hit.elem_idx = elem_idx;
                 }
             }
         }
@@ -645,7 +670,7 @@ fn intersectBlasKernel(
             }
             stack_len -= 1;
             const next_entry = stack[stack_len];
-            if (next_entry.t_near <= hit_out.t) {
+            if (next_entry.t_near <= best_hit.t) {
                 node_idx = next_entry.node_idx;
                 break;
             }
