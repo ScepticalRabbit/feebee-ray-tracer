@@ -121,3 +121,14 @@ To stress BVH build and deep traversal (`51k–63k` BVH nodes, `~4–5 MB` per t
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.8457 | 0.8497 | 1.00× | 1.26× | 0.62 |
 
 - **Analysis:** Shrinking `BlasNode`/`TlasNode` from 80 bytes (straddling two cache lines) to 64-byte aligned single-cache-line structs eliminates split loads during deep traversal, cuts BVH memory by 20%, and speeds up both BVH build (`-6%` to `-13%`) and traversal across every 100k-element workload. B1 (`0.1349 s`, `7.77 M rays/s`) is now ~5% faster than single-threaded Blender Cycles CPU (`0.1417 s`, `7.40 M rays/s`).
+
+#### Blender 5.1.2 Cycles CPU (1T) Reference on `geom_1e5` (`512 × 320`, `4 spp`)
+
+Measured via `~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_blender_geom.py` (Blender `5.1.2` Cycles CPU, `1 thread`, `f32` + Embree SIMD wide-BVH, `Emission` shader, `max_bounces = 0`, `BOX` filter; `use_persistent_data = True` for render-only, `False` for BVH+render total):
+
+| Elem | Elems | Blender Rend (s) | Blender Total (s) | Zig Opt 2 Rend (s) | Zig Opt 2 Total (s) | Zig / Blender (Rend) | Zig / Blender (Total) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **tri3** | 100,352 | 0.1445 (4.54 M/s) | 0.1700 (3.85 M/s) | 0.2370 (2.77 M/s) | 0.2667 (2.46 M/s) | 1.64× slower | 1.57× slower |
+| **quad4** | 99,856 | 0.1501 (4.37 M/s) | 0.1947 (3.37 M/s) | 0.2484 (2.64 M/s) | 0.2831 (2.31 M/s) | 1.65× slower | 1.45× slower |
+
+*(Note: Blender triangulates `quad4` to 199,712 triangles internally and does not natively support quadratic `tri6`/`quad8`/`quad9` without tessellation.)*
