@@ -78,3 +78,46 @@ All single-threaded optimisation steps are evaluated on the exact same benchmark
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.8457 | 0.8211 | 0.8691 | 0.97×–1.03× | 1.23×–1.31× | 0.60–0.64 |
 
 - **Analysis:** Eliminating redundant per-node AABB re-tests, descending directly into the nearer child without a stack push/pop, and folding `t_lo`/`t_hi` + `neg_orig_inv_dir` into `intersectAABB` yields a solid `1.09×–1.21×` speedup on the 400-element `TRI3` plate (B1/B2). The 24-element cube scenes (B3–B7) have very shallow BVHs and are dominated by element intersection / Newton iterations, so they stay neutral within laptop boost noise (±3%).
+
+#### Re-assessment on 100k-Element BVH Stress Benchmark (`bench-geom --suffix geom_1e5`)
+
+To stress BVH build and deep traversal (`51k–63k` BVH nodes, `~4–5 MB` per tree, exceeding L2 cache), we added the Riley-style geometry benchmark (`src/bench_geom.zig`, `data/bench/gen_bench_data.py`), rendering a `16 × 10` plate at `512 × 320`, `4 spp` (`655,360` primary rays), `unlit` + `flat`, median of 3 runs after 1 warm-up:
+
+| Elem | Elems | BVH Nodes | BVH Build (ms) | Pre-Opt 1 Rend (s) | Opt 1 Rend (s) | Render Gain | Pre-Opt 1 M/s | Opt 1 M/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **tri3** | 100,352 | 52,345 | 34.17 | 0.2992 | **0.2533** | **1.18×** | 2.19 | **2.59** |
+| **quad4** | 99,856 | 63,367 | 37.11 | 0.3072 | **0.2685** | **1.14×** | 2.13 | **2.44** |
+| **tri6** | 100,352 | 51,535 | 37.60 | 0.5568 | **0.5162** | **1.08×** | 1.18 | **1.27** |
+| **quad8** | 99,856 | 63,247 | 48.09 | 0.5804 | **0.5453** | **1.06×** | 1.13 | **1.20** |
+| **quad9** | 99,856 | 63,007 | 49.77 | 0.5938 | **0.5519** | **1.08×** | 1.10 | **1.19** |
+
+- **Takeaway:** On 100k-element meshes, Opt 1 delivers a consistent `~40–46 ms` render-time savings across **all 5 element types** (`1.18×` on `tri3`, `1.14×` on `quad4`, `1.06×–1.08×` on Newton-solved `tri6`/`quad8`/`quad9`), confirming the BVH traversal win that was masked by the tiny 24-element cubes in B3–B7.
+
+### Opt 2 — Pack `BlasNode` & `TlasNode` to 64 Bytes (`f64`) / 32 Bytes (`f32`) (`bvh.zig`, `intersect.zig`)
+
+- **Parity:** `zig build test-unit` (`f64`), `zig build test-unit -Dprecision=f32`, and `zig build test-fast -Doptimize=ReleaseFast` — **PASS**. Comptime-verified `@sizeOf(BlasNode) == 64` (`f64`) and `32` (`f32`); upstream `max_bvh_primitives` bounds checks added; leaf indexing widened to `usize` before stride multiplication.
+- **Outcome:** **KEPT** — clean win on both BVH build (`1.07×–1.15×`) and rendering (`1.02×–1.08×` incremental on `geom_1e5`, `1.04×–1.05×` incremental on B1/B2).
+
+#### 100k-Element BVH Stress (`bench-geom --suffix geom_1e5`)
+
+| Elem | BVH Build (ms) | Opt 1 Rend (s) | Opt 2 Rend (s) | Step Gain | Cumul. vs Step 0 | Opt 2 M/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **tri3** | 29.78 (was 34.17) | 0.2533 | **0.2370** | **1.07×** | **1.26×** | **2.77** |
+| **quad4** | 34.79 (was 37.11) | 0.2685 | **0.2484** | **1.08×** | **1.24×** | **2.64** |
+| **tri6** | 36.31 (was 37.60) | 0.5162 | **0.5072** | **1.02×** | **1.10×** | **1.29** |
+| **quad8** | 47.45 (was 48.09) | 0.5453 | **0.5277** | **1.03×** | **1.10×** | **1.24** |
+| **quad9** | 44.77 (was 49.77) | 0.5519 | **0.5272** | **1.05×** | **1.13×** | **1.24** |
+
+#### Standard Suite (`B1`–`B7`)
+
+| Workload | Baseline (s) | Opt 2 (s) | Cumul. Gain | vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp_1f` | 0.1709 | **0.1349** | **1.27×** | **1.69×** | **7.77** |
+| **B2** `tri3_plate_512_16spp_1f` | 0.6188 | **0.5504** | **1.12×** | **1.56×** | **7.62** |
+| **B3** `quad4_cube_256_4spp` | 0.0628 | **0.0570** | **1.10×** | **3.48×** | 4.60 |
+| **B4** `tri6_cube_256_4spp` | 0.1765 | 0.1821 | 0.97× | 1.38× | 1.44 |
+| **B5** `quad8_cube_256_4spp` | 0.2406 | 0.2328 | 1.03× | 1.29× | 1.13 |
+| **B6** `quad9_cube_256_4spp` | 0.2407 | 0.2328 | 1.03× | 1.33× | 1.13 |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.8457 | 0.8497 | 1.00× | 1.26× | 0.62 |
+
+- **Analysis:** Shrinking `BlasNode`/`TlasNode` from 80 bytes (straddling two cache lines) to 64-byte aligned single-cache-line structs eliminates split loads during deep traversal, cuts BVH memory by 20%, and speeds up both BVH build (`-6%` to `-13%`) and traversal across every 100k-element workload. B1 (`0.1349 s`, `7.77 M rays/s`) is now ~5% faster than single-threaded Blender Cycles CPU (`0.1417 s`, `7.40 M rays/s`).

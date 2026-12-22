@@ -17,6 +17,8 @@ const types = @import("types.zig");
 
 pub const num_sah_bins: usize = 16;
 pub const max_tlas_leaf_blases: usize = 2;
+pub const max_bvh_primitives: usize = std.math.maxInt(u32) / 2;
+const bvh_node_align: usize = if (F == f64) 64 else 32;
 
 pub const AABB = struct {
     corner_min: [3]F = .{ std.math.inf(F), std.math.inf(F), std.math.inf(F) },
@@ -81,13 +83,21 @@ pub const AABB = struct {
 };
 
 pub const BlasNode = struct {
-    bounding_box: AABB = .{},
-    /// Offset (in elements) into `Blas.leaf_*` arrays when this is a leaf.
-    leaf_elem_offset: usize = 0,
-    element_count: usize = 0,
-    /// Index of left child (`right = left + 1`), or `null` if leaf.
-    left_child_idx: ?usize = null,
+    bounding_box: AABB align(bvh_node_align) = .{},
+    /// Leaf (`element_count > 0`): offset (in elements) into `Blas.leaf_*`.
+    /// Internal (`element_count == 0`): left child index (`right = left + 1`).
+    first_child_or_elem: u32 = 0,
+    /// `0` => internal node; `> 0` => leaf element count.
+    element_count: u32 = 0,
+
+    pub inline fn isLeaf(self: BlasNode) bool {
+        return self.element_count > 0;
+    }
 };
+
+comptime {
+    std.debug.assert(@sizeOf(BlasNode) == bvh_node_align);
+}
 
 pub const Blas = struct {
     tree_nodes: []BlasNode,
@@ -118,11 +128,21 @@ pub const Blas = struct {
 };
 
 pub const TlasNode = struct {
-    bounding_box: AABB = .{},
-    blas_count: usize = 0,
-    left_child_idx: ?usize = null,
-    min_blas_idx: usize = 0,
+    bounding_box: AABB align(bvh_node_align) = .{},
+    /// Leaf (`blas_count > 0`): first BLAS index in `Tlas.blases`.
+    /// Internal (`blas_count == 0`): left child index (`right = left + 1`).
+    first_child_or_blas: u32 = 0,
+    /// `0` => internal node; `> 0` => leaf BLAS count.
+    blas_count: u32 = 0,
+
+    pub inline fn isLeaf(self: TlasNode) bool {
+        return self.blas_count > 0;
+    }
 };
+
+comptime {
+    std.debug.assert(@sizeOf(TlasNode) == bvh_node_align);
+}
 
 pub const Tlas = struct {
     blases: []Blas,
@@ -157,6 +177,15 @@ pub fn buildAccelerationStructures(
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
 ) !Tlas {
+    if (scene.meshes.len > max_bvh_primitives) {
+        return error.TooManyMeshes;
+    }
+    for (scene.meshes) |mesh| {
+        if (mesh.element_count > max_bvh_primitives) {
+            return error.TooManyElements;
+        }
+    }
+
     var local_arena = std.heap.ArenaAllocator.init(outer_alloc);
     defer local_arena.deinit();
     const local_alloc = local_arena.allocator();
@@ -464,8 +493,8 @@ fn buildSingleBlas(
 
     try nodes_list.append(local_alloc, .{
         .bounding_box = createNodeAABB(elem_aabbs, elem_indices, 0, elem_count),
-        .element_count = elem_count,
-        .left_child_idx = null,
+        .first_child_or_elem = 0,
+        .element_count = @intCast(elem_count),
     });
     try node_min_idx.append(local_alloc, 0);
     try stack.append(local_alloc, .{
@@ -481,27 +510,25 @@ fn buildSingleBlas(
         const count = task.element_count;
 
         if (count <= types.max_elements_per_leaf) {
-            nodes_list.items[node_idx].element_count = count;
+            nodes_list.items[node_idx].element_count = @intCast(count);
             nodes_list.items[node_idx].bounding_box = createNodeAABB(
                 elem_aabbs,
                 elem_indices,
                 min_elem,
                 count,
             );
-            nodes_list.items[node_idx].left_child_idx = null;
             continue;
         }
 
         var left_count: usize = 0;
         if (!splitBvhNode(task, elem_centroids, elem_aabbs, elem_indices, &left_count)) {
-            nodes_list.items[node_idx].element_count = count;
+            nodes_list.items[node_idx].element_count = @intCast(count);
             nodes_list.items[node_idx].bounding_box = createNodeAABB(
                 elem_aabbs,
                 elem_indices,
                 min_elem,
                 count,
             );
-            nodes_list.items[node_idx].left_child_idx = null;
             continue;
         }
 
@@ -515,8 +542,8 @@ fn buildSingleBlas(
 
         try nodes_list.append(local_alloc, .{
             .bounding_box = createNodeAABB(elem_aabbs, elem_indices, min_elem, left_count),
-            .element_count = left_count,
-            .left_child_idx = null,
+            .first_child_or_elem = 0,
+            .element_count = @intCast(left_count),
         });
         try nodes_list.append(local_alloc, .{
             .bounding_box = createNodeAABB(
@@ -525,11 +552,11 @@ fn buildSingleBlas(
                 right_min_elem,
                 right_count,
             ),
-            .element_count = right_count,
-            .left_child_idx = null,
+            .first_child_or_elem = 0,
+            .element_count = @intCast(right_count),
         });
 
-        nodes_list.items[node_idx].left_child_idx = left_child_idx;
+        nodes_list.items[node_idx].first_child_or_elem = @intCast(left_child_idx);
         nodes_list.items[node_idx].element_count = 0;
 
         try stack.append(local_alloc, .{
@@ -564,10 +591,11 @@ fn buildSingleBlas(
     const frame_color_base = frame_idx * elem_count * types.node_coords_dim;
     var cursor_elem: usize = 0;
     for (tree_nodes, 0..) |*node, ni| {
-        if (node.left_child_idx != null) continue;
-        node.leaf_elem_offset = cursor_elem;
+        if (!node.isLeaf()) continue;
+        node.first_child_or_elem = @intCast(cursor_elem);
         const min_elem = node_min_idx.items[ni];
-        for (0..node.element_count) |ll| {
+        const leaf_count: usize = node.element_count;
+        for (0..leaf_count) |ll| {
             const orig_elem = elem_indices[min_elem + ll];
             const dst_coord = (cursor_elem + ll) * coords_per_elem;
             const src_coord = frame_coord_base + orig_elem * coords_per_elem;
@@ -598,7 +626,7 @@ fn buildSingleBlas(
                 },
             }
         }
-        cursor_elem += node.element_count;
+        cursor_elem += leaf_count;
     }
 
     return .{
@@ -629,9 +657,8 @@ fn buildTlasNodes(
     const mesh_count = indices.len;
     try tlas_nodes.append(local_alloc, .{
         .bounding_box = createNodeAABB(aabbs, indices, 0, mesh_count),
-        .blas_count = mesh_count,
-        .left_child_idx = null,
-        .min_blas_idx = 0,
+        .first_child_or_blas = 0,
+        .blas_count = @intCast(mesh_count),
     });
 
     var stack: std.ArrayList(BuildTask) = .empty;
@@ -648,29 +675,27 @@ fn buildTlasNodes(
         const count = task.element_count;
 
         if (count <= max_tlas_leaf_blases) {
-            tlas_nodes.items[node_idx].min_blas_idx = min_blas;
-            tlas_nodes.items[node_idx].blas_count = count;
+            tlas_nodes.items[node_idx].first_child_or_blas = @intCast(min_blas);
+            tlas_nodes.items[node_idx].blas_count = @intCast(count);
             tlas_nodes.items[node_idx].bounding_box = createNodeAABB(
                 aabbs,
                 indices,
                 min_blas,
                 count,
             );
-            tlas_nodes.items[node_idx].left_child_idx = null;
             continue;
         }
 
         var left_count: usize = 0;
         if (!splitBvhNode(task, centroids, aabbs, indices, &left_count)) {
-            tlas_nodes.items[node_idx].min_blas_idx = min_blas;
-            tlas_nodes.items[node_idx].blas_count = count;
+            tlas_nodes.items[node_idx].first_child_or_blas = @intCast(min_blas);
+            tlas_nodes.items[node_idx].blas_count = @intCast(count);
             tlas_nodes.items[node_idx].bounding_box = createNodeAABB(
                 aabbs,
                 indices,
                 min_blas,
                 count,
             );
-            tlas_nodes.items[node_idx].left_child_idx = null;
             continue;
         }
 
@@ -681,18 +706,16 @@ fn buildTlasNodes(
 
         try tlas_nodes.append(local_alloc, .{
             .bounding_box = createNodeAABB(aabbs, indices, min_blas, left_count),
-            .blas_count = left_count,
-            .left_child_idx = null,
-            .min_blas_idx = min_blas,
+            .first_child_or_blas = @intCast(min_blas),
+            .blas_count = @intCast(left_count),
         });
         try tlas_nodes.append(local_alloc, .{
             .bounding_box = createNodeAABB(aabbs, indices, right_min_blas, right_count),
-            .blas_count = right_count,
-            .left_child_idx = null,
-            .min_blas_idx = right_min_blas,
+            .first_child_or_blas = @intCast(right_min_blas),
+            .blas_count = @intCast(right_count),
         });
 
-        tlas_nodes.items[node_idx].left_child_idx = left_child_idx;
+        tlas_nodes.items[node_idx].first_child_or_blas = @intCast(left_child_idx);
         tlas_nodes.items[node_idx].blas_count = 0;
 
         try stack.append(local_alloc, .{

@@ -23,6 +23,8 @@ bin/
 out/
 out*/
 data/full/
+data/bench/*
+!data/bench/gen_bench_data.py
 gold/*
 !gold/fast/
 !gold/fast/**

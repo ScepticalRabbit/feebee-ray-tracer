@@ -171,6 +171,27 @@ pub fn build(b: *std.Build) void {
     const install_bench = b.addInstallArtifact(bench_perf_exe, .{});
     const bench_step = b.step("install-bench-perf", "Build zig-out/bin/bench-perf");
     bench_step.dependOn(&install_bench.step);
+
+    const bench_geom_exe = createDemoExe(
+        b,
+        target,
+        optimize,
+        strip,
+        build_options_module,
+        lagomath_module,
+        feebee_module,
+        .{
+            .step_name = "bench-geom",
+            .description = "Large-mesh Riley-style geometry BVH benchmark",
+            .source_path = "src/bench_geom.zig",
+        },
+    );
+    const install_bench_geom = b.addInstallArtifact(bench_geom_exe, .{});
+    const bench_geom_step = b.step(
+        "install-bench-geom",
+        "Build zig-out/bin/bench-geom",
+    );
+    bench_geom_step.dependOn(&install_bench_geom.step);
 }
 
 fn createBuildOptionsModule(

@@ -40,7 +40,7 @@ pub const RaySlabData = struct {
 };
 
 const TraversalEntry = struct {
-    node_idx: usize,
+    node_idx: u32,
     t_near: F,
 };
 
@@ -406,11 +406,12 @@ pub fn intersectTlas(
 
     var stack: [types.max_bvh_stack]TraversalEntry = undefined;
     var stack_len: usize = 0;
-    var node_idx: usize = 0;
+    var node_idx: u32 = 0;
 
     while (true) {
         const node = &scene_tlas.tlas_nodes[node_idx];
-        if (node.left_child_idx) |left_idx| {
+        if (!node.isLeaf()) {
+            const left_idx = node.first_child_or_blas;
             const right_idx = left_idx + 1;
             var t_near_left: F = undefined;
             var t_near_right: F = undefined;
@@ -455,8 +456,9 @@ pub fn intersectTlas(
                 continue;
             }
         } else {
-            const end_blas = node.min_blas_idx + node.blas_count;
-            for (node.min_blas_idx..end_blas) |bb| {
+            const start_blas: usize = node.first_child_or_blas;
+            const end_blas: usize = start_blas + @as(usize, node.blas_count);
+            for (start_blas..end_blas) |bb| {
                 intersectBlas(
                     ray,
                     &scene_tlas.blases[bb],
@@ -502,7 +504,7 @@ pub fn intersectBlas(
 
     var stack: [types.max_bvh_stack]TraversalEntry = undefined;
     var stack_len: usize = 0;
-    var node_idx: usize = 0;
+    var node_idx: u32 = 0;
 
     const nodes_per_elem = mesh_blas.element_type.nodesPerElem();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
@@ -516,7 +518,8 @@ pub fn intersectBlas(
 
     while (true) {
         const node = &mesh_blas.tree_nodes[node_idx];
-        if (node.left_child_idx) |left_idx| {
+        if (!node.isLeaf()) {
+            const left_idx = node.first_child_or_elem;
             const right_idx = left_idx + 1;
             var t_near_left: F = undefined;
             var t_near_right: F = undefined;
@@ -561,8 +564,10 @@ pub fn intersectBlas(
                 continue;
             }
         } else {
-            for (0..node.element_count) |ll| {
-                const elem_idx = node.leaf_elem_offset + ll;
+            const elem_offset: usize = node.first_child_or_elem;
+            const elem_count: usize = node.element_count;
+            for (0..elem_count) |ll| {
+                const elem_idx: usize = elem_offset + ll;
                 const base = elem_idx * coords_per_elem;
                 const elem_coords = mesh_blas.leaf_coords[base .. base + coords_per_elem];
                 const elem_hit: ElemHit = switch (mesh_blas.element_type) {
