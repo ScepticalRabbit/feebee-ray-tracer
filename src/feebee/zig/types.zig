@@ -13,6 +13,9 @@ const meshtypes = @import("meshtypes.zig");
 const ray_mod = @import("ray.zig");
 const sobol = @import("sobol.zig");
 const imageio = @import("imageio.zig");
+const scalingpolicy = @import("scalingpolicy.zig");
+
+pub const ParallelConfig = scalingpolicy.ParallelConfig;
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -169,6 +172,7 @@ pub const RenderConfig = struct {
     min_refractive_depth: u32 = 4,
     background_color: Vec3F = Vec3F.initZeros(),
     grayscale: bool = false,
+    parallel: ParallelConfig = .auto,
 };
 
 pub const FileOutputConfig = struct {

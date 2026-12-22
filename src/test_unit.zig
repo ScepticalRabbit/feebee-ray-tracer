@@ -241,3 +241,140 @@ test "stage 1b all five element intersection kernels hit and miss" {
         ),
     );
 }
+
+test "parachunkexec static, dynamic, and error propagation" {
+    const alloc = std.testing.allocator;
+    var pool = feebee.scalingpolicy.ManagedThreadPool.init(alloc, 4);
+    defer pool.deinit();
+    var exec = pool.executor();
+
+    const dom_len: usize = 257;
+    const static_out = try alloc.alloc(usize, dom_len);
+    defer alloc.free(static_out);
+    @memset(static_out, 0);
+
+    const FillCtx = struct {
+        out: []usize,
+    };
+    const FillAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            chunk_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) void {
+            _ = chunk_idx;
+            const ctx: *FillCtx = @ptrCast(@alignCast(ctx_ptr));
+            for (range_start..range_end) |ii| {
+                ctx.out[ii] = ii + 1;
+            }
+        }
+    };
+
+    var static_ctx = FillCtx{ .out = static_out };
+    feebee.parachunkexec.runStaticRange(&exec, @ptrCast(&static_ctx), FillAdapter.run, dom_len, 16);
+    for (0..dom_len) |ii| {
+        try std.testing.expectEqual(ii + 1, static_out[ii]);
+    }
+
+    const dyn_out = try alloc.alloc(usize, dom_len);
+    defer alloc.free(dyn_out);
+    @memset(dyn_out, 0);
+    var dyn_ctx = FillCtx{ .out = dyn_out };
+    feebee.parachunkexec.runDynRange(&exec, @ptrCast(&dyn_ctx), FillAdapter.run, dom_len, 3);
+    for (0..dom_len) |ii| {
+        try std.testing.expectEqual(ii + 1, dyn_out[ii]);
+    }
+
+    const FailAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            worker_idx: usize,
+            range_start: usize,
+            range_end: usize,
+        ) anyerror!void {
+            _ = ctx_ptr;
+            _ = worker_idx;
+            if (range_start <= 42 and 42 < range_end) {
+                return error.TestWorkerFailure;
+            }
+        }
+    };
+    var dummy: u8 = 0;
+    try std.testing.expectError(
+        error.TestWorkerFailure,
+        feebee.parachunkexec.runDynRangeWithWorkerErr(
+            &exec,
+            @ptrCast(&dummy),
+            FailAdapter.run,
+            dom_len,
+            4,
+        ),
+    );
+}
+
+test "scalingpolicy budget and scanline grain size" {
+    try std.testing.expectEqual(
+        @as(u16, 1),
+        feebee.scalingpolicy.availableThreadBudget(.serial),
+    );
+    try std.testing.expectEqual(
+        @as(u16, 1),
+        feebee.scalingpolicy.availableThreadBudget(.{ .threads = 0 }),
+    );
+    try std.testing.expectEqual(
+        @as(u16, 8),
+        feebee.scalingpolicy.availableThreadBudget(.{ .threads = 8 }),
+    );
+    try std.testing.expect(feebee.scalingpolicy.availableThreadBudget(.auto) >= 1);
+    try std.testing.expectEqual(
+        @as(usize, 4),
+        feebee.scalingpolicy.renderWorkers(8, 4),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 4),
+        feebee.scalingpolicy.scanlineGrainSize(512, 8),
+    );
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        feebee.scalingpolicy.scanlineGrainSize(16, 8),
+    );
+}
+
+test "multi-thread rendering matches single-thread bit-for-bit" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const cases = [_][]const u8{
+        "ex3a_basic_fast",
+        "ex3e_materials_fast",
+        "ex3f_nested_fast",
+        "ex3h_dof_stereo_fast",
+    };
+
+    for (cases) |case_name| {
+        var path_buf: [128]u8 = undefined;
+        const data_dir = try std.fmt.bufPrint(&path_buf, "data/fast/{s}", .{case_name});
+        var loaded = try feebee.benchio.loadBenchScene(alloc, io, data_dir);
+        defer loaded.deinit();
+
+        const channels: usize = if (loaded.config.grayscale) 1 else 3;
+        const img_size = loaded.config.image_height * loaded.config.image_width * channels;
+        const total_size = loaded.scene.frame_count * loaded.scene.cameras.len * img_size;
+
+        const ref_pixels = try alloc.alloc(F, total_size);
+        defer alloc.free(ref_pixels);
+        const mt_pixels = try alloc.alloc(F, total_size);
+        defer alloc.free(mt_pixels);
+
+        var serial_cfg = loaded.config;
+        serial_cfg.parallel = .serial;
+        try feebee.renderScene(alloc, io, &loaded.scene, &serial_cfg, null, ref_pixels);
+
+        for ([_]u16{ 2, 4, 8 }) |thread_count| {
+            var mt_cfg = loaded.config;
+            mt_cfg.parallel = .{ .threads = thread_count };
+            try feebee.renderScene(alloc, io, &loaded.scene, &mt_cfg, null, mt_pixels);
+            try std.testing.expectEqualSlices(F, ref_pixels, mt_pixels);
+        }
+    }
+}

@@ -34,6 +34,8 @@ const BenchArgs = struct {
     samples: usize = 4,
     repeats: usize = 20,
     warmups: usize = 1,
+    threads: u16 = 1,
+    json_out: bool = false,
     elem_filter: ?[]const u8 = null,
 };
 
@@ -79,6 +81,11 @@ fn parseBenchArgs(
         } else if (std.mem.eql(u8, arg, "--warmups")) {
             const val = iter.next() orelse return error.MissingArgValue;
             out.warmups = try std.fmt.parseInt(usize, val, 10);
+        } else if (std.mem.eql(u8, arg, "--threads")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            out.threads = try std.fmt.parseInt(u16, val, 10);
+        } else if (std.mem.eql(u8, arg, "--json")) {
+            out.json_out = true;
         } else if (std.mem.eql(u8, arg, "--elem")) {
             out.elem_filter = iter.next() orelse return error.MissingArgValue;
         }
@@ -207,8 +214,42 @@ fn runGeomCase(
     const pixels = try outer_alloc.alloc(F, img_size);
     defer outer_alloc.free(pixels);
 
+    const workers = feebee.scalingpolicy.availableThreadBudget(.{
+        .threads = bench_args.threads,
+    });
+    var thread_pool: ?feebee.scalingpolicy.ManagedThreadPool = if (workers > 1)
+        feebee.scalingpolicy.ManagedThreadPool.init(outer_alloc, workers)
+    else
+        null;
+    defer if (thread_pool) |*pool| {
+        pool.deinit();
+    };
+    var chunk_exec: ?feebee.parachunkexec.ParaChunkExecutor = if (thread_pool) |*pool|
+        pool.executor()
+    else
+        null;
+
     for (0..bench_args.warmups) |_| {
-        try feebee.renderScene(outer_alloc, io, &scene, &render_cfg, null, pixels);
+        var tlas = try feebee.bvh.buildAccelerationStructures(outer_alloc, &scene, 0);
+        defer tlas.deinit(outer_alloc);
+        if (chunk_exec) |*exec| {
+            feebee.render.renderImage(
+                exec,
+                &cameras[0],
+                &tlas,
+                scene.refractive_index,
+                &render_cfg,
+                pixels,
+            );
+        } else {
+            feebee.render.renderImageSingleThread(
+                &cameras[0],
+                &tlas,
+                scene.refractive_index,
+                &render_cfg,
+                pixels,
+            );
+        }
     }
 
     const bvh_times = try outer_alloc.alloc(f64, bench_args.repeats);
@@ -227,13 +268,24 @@ fn runGeomCase(
         bvh_nodes = tlas.blases[0].tree_nodes.len;
 
         const t_rend_0 = Timestamp.now(io, .awake);
-        feebee.render.renderImageSingleThread(
-            &cameras[0],
-            &tlas,
-            scene.refractive_index,
-            &render_cfg,
-            pixels,
-        );
+        if (chunk_exec) |*exec| {
+            feebee.render.renderImage(
+                exec,
+                &cameras[0],
+                &tlas,
+                scene.refractive_index,
+                &render_cfg,
+                pixels,
+            );
+        } else {
+            feebee.render.renderImageSingleThread(
+                &cameras[0],
+                &tlas,
+                scene.refractive_index,
+                &render_cfg,
+                pixels,
+            );
+        }
         const t_rend_1 = Timestamp.now(io, .awake);
 
         const bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
@@ -249,27 +301,70 @@ fn runGeomCase(
     }
     const mean_px = sum_px / @as(f64, @floatFromInt(pixels.len));
 
-    const med_bvh_ms = medianF64(bvh_times) * 1000.0;
+    const med_bvh_s = medianF64(bvh_times);
+    const med_bvh_ms = med_bvh_s * 1000.0;
     const med_rend = medianF64(rend_times);
+    const min_rend = rend_times[0];
+    const max_rend = rend_times[bench_args.repeats - 1];
     const med_total = medianF64(total_times);
+    const min_total = total_times[0];
+    const max_total = total_times[bench_args.repeats - 1];
     const total_rays: f64 = @floatFromInt(
         bench_args.width * bench_args.height * bench_args.samples,
     );
     const m_rays_per_sec = (total_rays / med_rend) / 1.0e6;
 
-    std.debug.print(
-        "{s:<6} | {d:>7} | {d:>7} | {d:>8.2} | {d:>8.4} | {d:>8.4} | {d:>6.2} | {d:.6}\n",
-        .{
-            spec.name,
-            elem_count,
-            bvh_nodes,
-            med_bvh_ms,
-            med_rend,
-            med_total,
-            m_rays_per_sec,
-            mean_px,
-        },
-    );
+    if (bench_args.json_out) {
+        var stdout_buf: [4096]u8 = undefined;
+        var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buf);
+        const out = &stdout_writer.interface;
+        try out.print(
+            "{{\"elem\":\"{s}\",\"suffix\":\"{s}\",\"threads\":{d}," ++
+                "\"elements\":{d},\"bvh_nodes\":{d},\"width\":{d},\"height\":{d}," ++
+                "\"samples\":{d},\"repeats\":{d}," ++
+                "\"median_bvh_s\":{d:.9},\"median_render_s\":{d:.9}," ++
+                "\"min_render_s\":{d:.9},\"max_render_s\":{d:.9}," ++
+                "\"median_total_s\":{d:.9},\"min_total_s\":{d:.9}," ++
+                "\"max_total_s\":{d:.9},\"m_rays_per_s_render\":{d:.4}," ++
+                "\"image_mean\":{d:.12}}}\n",
+            .{
+                spec.name,
+                bench_args.suffix,
+                workers,
+                elem_count,
+                bvh_nodes,
+                bench_args.width,
+                bench_args.height,
+                bench_args.samples,
+                bench_args.repeats,
+                med_bvh_s,
+                med_rend,
+                min_rend,
+                max_rend,
+                med_total,
+                min_total,
+                max_total,
+                m_rays_per_sec,
+                mean_px,
+            },
+        );
+        try stdout_writer.flush();
+    } else {
+        std.debug.print(
+            "{s:<6} | {d:>7} | {d:>7} | {d:>8.2} | {d:>8.4} | {d:>8.4} | " ++
+                "{d:>6.2} | {d:.6}\n",
+            .{
+                spec.name,
+                elem_count,
+                bvh_nodes,
+                med_bvh_ms,
+                med_rend,
+                med_total,
+                m_rays_per_sec,
+                mean_px,
+            },
+        );
+    }
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -277,24 +372,27 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const bench_args = try parseBenchArgs(outer_alloc, init.minimal.args);
 
-    std.debug.print(
-        "Feebee Geom Benchmark ({s}, {d}x{d}, {d} spp, {d} runs)\n",
-        .{
-            bench_args.suffix,
-            bench_args.width,
-            bench_args.height,
-            bench_args.samples,
-            bench_args.repeats,
-        },
-    );
-    std.debug.print(
-        "Elem   |   Elems |   Nodes |  BVH(ms) |  Rend(s) | Total(s) |   M/s  | mean_px\n",
-        .{},
-    );
-    std.debug.print(
-        "--------------------------------------------------------------------------------\n",
-        .{},
-    );
+    if (!bench_args.json_out) {
+        std.debug.print(
+            "Feebee Geom Benchmark ({s}, {d}T, {d}x{d}, {d} spp, {d} runs)\n",
+            .{
+                bench_args.suffix,
+                bench_args.threads,
+                bench_args.width,
+                bench_args.height,
+                bench_args.samples,
+                bench_args.repeats,
+            },
+        );
+        std.debug.print(
+            "Elem   |   Elems |   Nodes |  BVH(ms) |  Rend(s) | Total(s) |   M/s  | mean_px\n",
+            .{},
+        );
+        std.debug.print(
+            "--------------------------------------------------------------------------------\n",
+            .{},
+        );
+    }
 
     for (all_elem_specs) |spec| {
         if (bench_args.elem_filter) |flt| {

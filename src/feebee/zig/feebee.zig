@@ -33,6 +33,8 @@ pub const bvh = @import("bvh.zig");
 pub const intersect = @import("intersect.zig");
 pub const texsampler = @import("texsampler.zig");
 pub const materials = @import("materials.zig");
+pub const parachunkexec = @import("parachunkexec.zig");
+pub const scalingpolicy = @import("scalingpolicy.zig");
 pub const render = @import("render.zig");
 pub const benchio = @import("benchio.zig");
 
@@ -56,5 +58,6 @@ pub const MeshDescriptor = types.MeshDescriptor;
 pub const CameraDescriptor = types.CameraDescriptor;
 pub const SceneDescriptor = types.SceneDescriptor;
 pub const RenderConfig = types.RenderConfig;
+pub const ParallelConfig = types.ParallelConfig;
 pub const FileOutputConfig = types.FileOutputConfig;
 pub const renderScene = render.renderScene;

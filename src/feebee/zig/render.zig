@@ -17,6 +17,8 @@ const bvh = @import("bvh.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
 const imageio = @import("imageio.zig");
+const parachunkexec = @import("parachunkexec.zig");
+const scalingpolicy = @import("scalingpolicy.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -124,6 +126,19 @@ pub fn renderScene(
     else
         null;
 
+    const requested_workers = scalingpolicy.availableThreadBudget(config.parallel);
+    var thread_pool: ?scalingpolicy.ManagedThreadPool = if (requested_workers > 1)
+        scalingpolicy.ManagedThreadPool.init(outer_alloc, requested_workers)
+    else
+        null;
+    defer if (thread_pool) |*pool| {
+        pool.deinit();
+    };
+    var chunk_exec: ?parachunkexec.ParaChunkExecutor = if (thread_pool) |*pool|
+        pool.executor()
+    else
+        null;
+
     for (0..scene.frame_count) |ff| {
         var tlas = try bvh.buildAccelerationStructures(outer_alloc, scene, ff);
         defer tlas.deinit(outer_alloc);
@@ -134,13 +149,24 @@ pub fn renderScene(
                 break :blk buf[base .. base + image_size];
             } else scratch_img.?;
 
-            renderImageSingleThread(
-                &camera,
-                &tlas,
-                scene.refractive_index,
-                config,
-                img_slice,
-            );
+            if (chunk_exec) |*exec| {
+                renderImage(
+                    exec,
+                    &camera,
+                    &tlas,
+                    scene.refractive_index,
+                    config,
+                    img_slice,
+                );
+            } else {
+                renderImageSingleThread(
+                    &camera,
+                    &tlas,
+                    scene.refractive_index,
+                    config,
+                    img_slice,
+                );
+            }
 
             if (file_output) |fout| {
                 var name_buf: [128]u8 = undefined;
@@ -166,9 +192,78 @@ pub fn renderScene(
     }
 }
 
-// --------------------------------------------------------------------------------------
-// Private Helper Functions
-// --------------------------------------------------------------------------------------
+pub fn renderImage(
+    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    camera: *const types.CameraDescriptor,
+    scene_tlas: *const bvh.Tlas,
+    scene_ri: F,
+    config: *const types.RenderConfig,
+    out_image: []F,
+) void {
+    const height = config.image_height;
+    if (chunk_exec.workers_num <= 1 or height <= 1) {
+        renderRowRange(
+            camera,
+            scene_tlas,
+            scene_ri,
+            config,
+            0,
+            height,
+            out_image,
+        );
+        return;
+    }
+
+    const RenderRowCtx = struct {
+        camera: *const types.CameraDescriptor,
+        scene_tlas: *const bvh.Tlas,
+        scene_ri: F,
+        config: *const types.RenderConfig,
+        out_image: []F,
+    };
+
+    const RenderRowAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            worker_idx: usize,
+            row_start: usize,
+            row_end: usize,
+        ) void {
+            _ = worker_idx;
+            const ctx: *const RenderRowCtx = @ptrCast(@alignCast(ctx_ptr));
+            renderRowRange(
+                ctx.camera,
+                ctx.scene_tlas,
+                ctx.scene_ri,
+                ctx.config,
+                row_start,
+                row_end,
+                ctx.out_image,
+            );
+        }
+    };
+
+    var row_ctx = RenderRowCtx{
+        .camera = camera,
+        .scene_tlas = scene_tlas,
+        .scene_ri = scene_ri,
+        .config = config,
+        .out_image = out_image,
+    };
+
+    const eff_workers = scalingpolicy.renderWorkers(
+        @intCast(@min(chunk_exec.workers_num, std.math.maxInt(u16))),
+        height,
+    );
+    const grain_size = scalingpolicy.scanlineGrainSize(height, eff_workers);
+    parachunkexec.runDynRange(
+        chunk_exec,
+        @ptrCast(&row_ctx),
+        RenderRowAdapter.run,
+        height,
+        grain_size,
+    );
+}
 
 pub fn renderImageSingleThread(
     camera: *const types.CameraDescriptor,
@@ -177,7 +272,30 @@ pub fn renderImageSingleThread(
     config: *const types.RenderConfig,
     out_image: []F,
 ) void {
-    const height = config.image_height;
+    renderRowRange(
+        camera,
+        scene_tlas,
+        scene_ri,
+        config,
+        0,
+        config.image_height,
+        out_image,
+    );
+}
+
+// --------------------------------------------------------------------------------------
+// Private Helper Functions
+// --------------------------------------------------------------------------------------
+
+fn renderRowRange(
+    camera: *const types.CameraDescriptor,
+    scene_tlas: *const bvh.Tlas,
+    scene_ri: F,
+    config: *const types.RenderConfig,
+    row_start: usize,
+    row_end: usize,
+    out_image: []F,
+) void {
     const width = config.image_width;
     const samples = config.samples;
     const min_samples = std.math.clamp(config.min_samples, 1, samples);
@@ -187,7 +305,7 @@ pub fn renderImageSingleThread(
 
     var ray_stack: materials.RayStack = undefined;
 
-    for (0..height) |jj| {
+    for (row_start..row_end) |jj| {
         const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
         const row_origin = camera.pixel_00_center.add(
             camera.pixel_spacing_y.mulScal(row_y),
