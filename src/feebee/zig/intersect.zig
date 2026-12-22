@@ -181,17 +181,27 @@ pub inline fn intersectAABB(
     return t_min <= t_max;
 }
 
-pub fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
-    const ez = ray_mod.vec3StableNormalized(ray.direction);
-    const axis = if (@abs(ez.vec[0]) < 0.9)
-        lagomath.initVec3(F, 1.0, 0.0, 0.0)
-    else
-        lagomath.initVec3(F, 0.0, 1.0, 0.0);
-    const ex = ray_mod.vec3StableNormalized(ray_mod.vec3Cross(ez, axis));
-    return .{
-        .ex = ex,
-        .ey = ray_mod.vec3Cross(ez, ex),
-    };
+pub inline fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
+    const ez = ray.direction;
+    std.debug.assert(@abs(ray_mod.vec3NormSq(ez) - 1.0) < 1.0e-5);
+    const ez_x = ez.vec[0];
+    const ez_y = ez.vec[1];
+    const ez_z = ez.vec[2];
+    if (@abs(ez_x) < 0.9) {
+        const inv_len: F = 1.0 / @sqrt(ez_y * ez_y + ez_z * ez_z);
+        const ex = lagomath.initVec3(F, 0.0, ez_z * inv_len, -ez_y * inv_len);
+        return .{
+            .ex = ex,
+            .ey = ray_mod.vec3Cross(ez, ex),
+        };
+    } else {
+        const inv_len: F = 1.0 / @sqrt(ez_x * ez_x + ez_z * ez_z);
+        const ex = lagomath.initVec3(F, -ez_z * inv_len, 0.0, ez_x * inv_len);
+        return .{
+            .ex = ex,
+            .ey = ray_mod.vec3Cross(ez, ex),
+        };
+    }
 }
 
 pub fn intersectTri3(

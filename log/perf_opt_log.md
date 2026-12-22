@@ -266,3 +266,20 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **G2** `quad4_geom_1e5` (rend / tot) | **0.1714 / 0.2077** | 0.1469 / 0.2021 | 1.17× / 1.03× slower | **3.82** |
 
 - **Analysis:** Eliminating the redundant second `shapeFunc` evaluation, second node loop, and per-iteration `@sqrt` directly accelerates the Newton-Raphson inner loop on `QUAD8` (`+7–8%`), `QUAD9` (`+5–6%`), `TRI6` (`+2–4%`), and multi-bounce diffuse `QUAD8` (`+6%`), pushing all 100k-element curved meshes to **1.52×–1.56× faster than C++ Feebee**.
+
+### Opt 8 — Fast Unit-Ray `buildRayProjectionBasis` (`intersect.zig`)
+
+- **Change:** Replaced two `vec3StableNormalized` calls and a generic cross product in `buildRayProjectionBasis` with direct use of unit `ray.direction` (guarded by `std.debug.assert`) and closed-form 2-component `1.0 / @sqrt(...)` normalisation of `cross(ez, axis)`.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — clean `1.04×–1.09×` single-step speedup across all curved-element cube benchmarks (`B4`–`B7`).
+
+#### Curved-Element Cube Suite (vs C++ Feebee 1T)
+
+| Workload | Opt 7 (s) | Opt 8 (s) | Step Gain | Cumul. vs Step 0 | C++ 1T (s) | Zig vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B4** `tri6_cube_256_4spp` | 0.1675 | **0.1612** | **1.04×** | **1.09×** | 0.2514 | **1.56× faster** | **1.63** |
+| **B5** `quad8_cube_256_4spp` | 0.2171 | **0.2057** | **1.06×** | **1.17×** | 0.3009 | **1.46× faster** | **1.27** |
+| **B6** `quad9_cube_256_4spp` | 0.2223 | **0.2039** | **1.09×** | **1.18×** | 0.3087 | **1.51× faster** | **1.29** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7721 | **0.7334** | **1.05×** | **1.15×** | 1.0725 | **1.46× faster** | **0.71** |
+
+- **Notes:** Planar `B1`/`B2`/`B3` (`0.1040 s`, `0.3770 s`, `0.0444 s`) and `geom_1e5` (`tri3` `0.1525 s`, `quad4` `0.1721 s`) are unaffected by `buildRayProjectionBasis` (their `ProjBasis` is `void`). Curved `geom_1e5` (`tri6` `0.4636 s`, `quad8` `0.4706 s`, `quad9` `0.4696 s`) was within laptop thermal boost variance (~5–8% also observed on untouched `tri3`/`quad4` on a repeat run).
