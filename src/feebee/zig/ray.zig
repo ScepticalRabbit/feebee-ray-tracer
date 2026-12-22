@@ -39,6 +39,12 @@ pub inline fn vec3Cross(vec_a: Vec3F, vec_b: Vec3F) Vec3F {
     );
 }
 
+pub inline fn vec3Dot(vec_a: Vec3F, vec_b: Vec3F) F {
+    return vec_a.vec[0] * vec_b.vec[0] +
+        vec_a.vec[1] * vec_b.vec[1] +
+        vec_a.vec[2] * vec_b.vec[2];
+}
+
 pub inline fn vec3Hadamard(vec_a: Vec3F, vec_b: Vec3F) Vec3F {
     return lagomath.initVec3(
         F,
@@ -49,7 +55,7 @@ pub inline fn vec3Hadamard(vec_a: Vec3F, vec_b: Vec3F) Vec3F {
 }
 
 pub inline fn vec3NormSq(vec_in: Vec3F) F {
-    return vec_in.dot(vec_in);
+    return vec3Dot(vec_in, vec_in);
 }
 
 pub inline fn vec3Norm(vec_in: Vec3F) F {

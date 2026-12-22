@@ -32,7 +32,7 @@ const BenchArgs = struct {
     width: usize = 512,
     height: usize = 320,
     samples: usize = 4,
-    repeats: usize = 3,
+    repeats: usize = 20,
     warmups: usize = 1,
     elem_filter: ?[]const u8 = null,
 };

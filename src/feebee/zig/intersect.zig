@@ -53,18 +53,66 @@ pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
             return if (is_curved) buildRayProjectionBasis(ray) else {};
         }
 
-        pub inline fn intersect(
+        pub inline fn intersectClosest(
             ray: ray_mod.Ray,
             proj_basis: ProjBasis,
+            mesh_blas: *const bvh.Blas,
+            elem_idx: usize,
             elem_coords: []const F,
-        ) ElemHit {
-            return switch (elem_type) {
-                .tri3 => intersectTri3(ray, elem_coords),
-                .quad4 => intersectQuad4(ray, elem_coords),
-                .tri6 => intersectCurvedElem(6, ray, proj_basis, elem_coords),
-                .quad8 => intersectCurvedElem(8, ray, proj_basis, elem_coords),
-                .quad9 => intersectCurvedElem(9, ray, proj_basis, elem_coords),
-            };
+            best_hit: *ClosestHit,
+        ) void {
+            switch (elem_type) {
+                .tri3 => intersectTri3Closest(
+                    ray,
+                    mesh_blas,
+                    elem_idx,
+                    elem_coords,
+                    best_hit,
+                ),
+                .quad4 => intersectQuad4Closest(
+                    ray,
+                    mesh_blas,
+                    elem_idx,
+                    elem_coords,
+                    best_hit,
+                ),
+                .tri6 => {
+                    const elem_hit = intersectCurvedElem(6, ray, proj_basis, elem_coords);
+                    if (elem_hit.t < best_hit.t) {
+                        best_hit.* = .{
+                            .t = elem_hit.t,
+                            .interp_coords = elem_hit.interp_coords,
+                            .geometric_normal = elem_hit.geometric_normal,
+                            .mesh_blas = mesh_blas,
+                            .elem_idx = elem_idx,
+                        };
+                    }
+                },
+                .quad8 => {
+                    const elem_hit = intersectCurvedElem(8, ray, proj_basis, elem_coords);
+                    if (elem_hit.t < best_hit.t) {
+                        best_hit.* = .{
+                            .t = elem_hit.t,
+                            .interp_coords = elem_hit.interp_coords,
+                            .geometric_normal = elem_hit.geometric_normal,
+                            .mesh_blas = mesh_blas,
+                            .elem_idx = elem_idx,
+                        };
+                    }
+                },
+                .quad9 => {
+                    const elem_hit = intersectCurvedElem(9, ray, proj_basis, elem_coords);
+                    if (elem_hit.t < best_hit.t) {
+                        best_hit.* = .{
+                            .t = elem_hit.t,
+                            .interp_coords = elem_hit.interp_coords,
+                            .geometric_normal = elem_hit.geometric_normal,
+                            .mesh_blas = mesh_blas,
+                            .elem_idx = elem_idx,
+                        };
+                    }
+                },
+            }
         }
     };
 }
@@ -152,7 +200,7 @@ pub inline fn initRaySlabData(ray: ray_mod.Ray) RaySlabData {
             -ray.origin.vec[1] * inv_y,
             -ray.origin.vec[2] * inv_z,
         ),
-        .t_lo = @max(ray.t_min, @as(F, 0.0)),
+        .t_lo = fastMax(ray.t_min, @as(F, 0.0)),
         .t_hi = ray.t_max,
     };
 }
@@ -164,17 +212,25 @@ pub inline fn intersectAABB(
     t_near_out: *F,
 ) bool {
     var t_min: F = slab.t_lo;
-    var t_max: F = @min(slab.t_hi, t_max_limit);
+    var t_max: F = fastMin(slab.t_hi, t_max_limit);
 
     inline for (0..3) |ii| {
-        const t0 = box.corner_min[ii] * slab.inv_dir.vec[ii] +
-            slab.neg_orig_inv_dir.vec[ii];
-        const t1 = box.corner_max[ii] * slab.inv_dir.vec[ii] +
-            slab.neg_orig_inv_dir.vec[ii];
-        const axis_min = @min(t0, t1);
-        const axis_max = @max(t0, t1);
-        t_min = @max(t_min, axis_min);
-        t_max = @min(t_max, axis_max);
+        const t0 = @mulAdd(
+            F,
+            box.corner_min[ii],
+            slab.inv_dir.vec[ii],
+            slab.neg_orig_inv_dir.vec[ii],
+        );
+        const t1 = @mulAdd(
+            F,
+            box.corner_max[ii],
+            slab.inv_dir.vec[ii],
+            slab.neg_orig_inv_dir.vec[ii],
+        );
+        const axis_min = fastMin(t0, t1);
+        const axis_max = fastMax(t0, t1);
+        t_min = fastMax(t_min, axis_min);
+        t_max = fastMin(t_max, axis_max);
     }
 
     t_near_out.* = t_min;
@@ -204,10 +260,13 @@ pub inline fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
     }
 }
 
-pub fn intersectTri3(
+inline fn intersectTri3Closest(
     ray: ray_mod.Ray,
+    mesh_blas: *const bvh.Blas,
+    elem_idx: usize,
     elem_coords: []const F,
-) ElemHit {
+    best_hit: *ClosestHit,
+) void {
     const eps: F = 1.0e-12;
     const node0 = Vec3F.initSlice(elem_coords[0..3]);
     const node1 = Vec3F.initSlice(elem_coords[3..6]);
@@ -216,41 +275,59 @@ pub fn intersectTri3(
     const edge0 = node1.sub(node0);
     const edge2 = node2.sub(node0);
     const p_vec = ray_mod.vec3Cross(ray.direction, edge2);
-    const det = edge0.dot(p_vec);
+    const det = ray_mod.vec3Dot(edge0, p_vec);
     if (@abs(det) <= eps) {
-        return .{};
+        return;
     }
 
     const inv_det: F = 1.0 / det;
     const t_vec = ray.origin.sub(node0);
-    const bary_u = t_vec.dot(p_vec) * inv_det;
+    const bary_u = ray_mod.vec3Dot(t_vec, p_vec) * inv_det;
     if (bary_u < 0.0 or bary_u > 1.0) {
-        return .{};
+        return;
     }
 
     const q_vec = ray_mod.vec3Cross(t_vec, edge0);
-    const bary_v = ray.direction.dot(q_vec) * inv_det;
+    const bary_v = ray_mod.vec3Dot(ray.direction, q_vec) * inv_det;
     if (bary_v < 0.0 or (bary_u + bary_v) > 1.0) {
-        return .{};
+        return;
     }
 
-    const t_val = edge2.dot(q_vec) * inv_det;
-    if (t_val < ray.t_min or t_val > ray.t_max) {
-        return .{};
+    const t_val = ray_mod.vec3Dot(edge2, q_vec) * inv_det;
+    if (t_val < ray.t_min or t_val > ray.t_max or t_val >= best_hit.t) {
+        return;
     }
 
     const bary_w = 1.0 - bary_u - bary_v;
-    return .{
+    best_hit.* = .{
         .t = t_val,
         .interp_coords = lagomath.initVec3(F, bary_w, bary_u, bary_v),
         .geometric_normal = ray_mod.vec3Cross(edge0, edge2),
+        .mesh_blas = mesh_blas,
+        .elem_idx = elem_idx,
     };
 }
 
-pub fn intersectQuad4(
+pub fn intersectTri3(
     ray: ray_mod.Ray,
     elem_coords: []const F,
 ) ElemHit {
+    var best_hit = ClosestHit{};
+    intersectTri3Closest(ray, undefined, 0, elem_coords, &best_hit);
+    return .{
+        .t = best_hit.t,
+        .interp_coords = best_hit.interp_coords,
+        .geometric_normal = best_hit.geometric_normal,
+    };
+}
+
+inline fn intersectQuad4Closest(
+    ray: ray_mod.Ray,
+    mesh_blas: *const bvh.Blas,
+    elem_idx: usize,
+    elem_coords: []const F,
+    best_hit: *ClosestHit,
+) void {
     const eps: F = 1.0e-11;
     const corner_bl = Vec3F.initSlice(elem_coords[0..3]);
     const corner_br = Vec3F.initSlice(elem_coords[3..6]);
@@ -268,13 +345,13 @@ pub fn intersectQuad4(
     const rel_bl = corner_bl.sub(ray.origin);
     const rel_br = corner_br.sub(ray.origin);
 
-    const a_coef = ray_mod.vec3Cross(rel_bl, ray.direction).dot(edge_left);
-    const c_coef = quad_normal.dot(ray.direction);
-    const b_coef = ray_mod.vec3Cross(rel_br, ray.direction).dot(edge_right) -
+    const a_coef = ray_mod.vec3Dot(ray_mod.vec3Cross(rel_bl, ray.direction), edge_left);
+    const c_coef = ray_mod.vec3Dot(quad_normal, ray.direction);
+    const b_coef = ray_mod.vec3Dot(ray_mod.vec3Cross(rel_br, ray.direction), edge_right) -
         (a_coef + c_coef);
     const disc_sq = b_coef * b_coef - 4.0 * a_coef * c_coef;
     if (disc_sq <= eps) {
-        return .{};
+        return;
     }
     const disc = @sqrt(disc_sq);
 
@@ -293,9 +370,10 @@ pub fn intersectQuad4(
         }
     }
 
-    var best_t = std.math.inf(F);
+    var local_best_t = best_hit.t;
     var best_u: F = -1.0;
     var best_v: F = -1.0;
+    var found = false;
 
     if (root_u1 >= 0.0 and root_u1 <= 1.0) {
         const pa = vec3Lerp(rel_bl, rel_br, root_u1);
@@ -304,12 +382,13 @@ pub fn intersectQuad4(
         const det = ray_mod.vec3NormSq(n_vec);
         if (det > eps) {
             const n_cross = ray_mod.vec3Cross(n_vec, pa);
-            const t1 = n_cross.dot(pb) / det;
-            const v_num = n_cross.dot(ray.direction);
-            if (t1 > eps and v_num >= 0.0 and det >= v_num) {
-                best_t = t1;
+            const t1 = ray_mod.vec3Dot(n_cross, pb) / det;
+            const v_num = ray_mod.vec3Dot(n_cross, ray.direction);
+            if (t1 > eps and t1 < local_best_t and v_num >= 0.0 and det >= v_num) {
+                local_best_t = t1;
                 best_u = root_u1;
                 best_v = v_num / det;
+                found = true;
             }
         }
     }
@@ -321,26 +400,27 @@ pub fn intersectQuad4(
         const det = ray_mod.vec3NormSq(n_vec);
         if (det > eps) {
             const n_cross = ray_mod.vec3Cross(n_vec, pa);
-            const t2 = n_cross.dot(pb) / det;
-            const v_num = n_cross.dot(ray.direction);
-            if (t2 > eps and t2 < best_t and v_num >= 0.0 and det >= v_num) {
-                best_t = t2;
+            const t2 = ray_mod.vec3Dot(n_cross, pb) / det;
+            const v_num = ray_mod.vec3Dot(n_cross, ray.direction);
+            if (t2 > eps and t2 < local_best_t and v_num >= 0.0 and det >= v_num) {
+                local_best_t = t2;
                 best_u = root_u2;
                 best_v = v_num / det;
+                found = true;
             }
         }
     }
 
-    if (best_t < ray.t_min or best_t > ray.t_max or !std.math.isFinite(best_t)) {
-        return .{};
+    if (!found or local_best_t < ray.t_min or local_best_t > ray.t_max) {
+        return;
     }
 
     // Stage 1 parity note: matches C++ rtrayintersection.cpp line 253 verbatim
     // (`edge_left` instead of `edge_bottom`; logged in `logs/bugs_cpp.md`).
     const du = vec3Lerp(edge_left, edge_top, best_v);
     const dv = vec3Lerp(edge_left, edge_right, best_u);
-    return .{
-        .t = best_t,
+    best_hit.* = .{
+        .t = local_best_t,
         .interp_coords = lagomath.initVec3(
             F,
             2.0 * best_u - 1.0,
@@ -348,6 +428,21 @@ pub fn intersectQuad4(
             0.0,
         ),
         .geometric_normal = ray_mod.vec3Cross(du, dv),
+        .mesh_blas = mesh_blas,
+        .elem_idx = elem_idx,
+    };
+}
+
+pub fn intersectQuad4(
+    ray: ray_mod.Ray,
+    elem_coords: []const F,
+) ElemHit {
+    var best_hit = ClosestHit{};
+    intersectQuad4Closest(ray, undefined, 0, elem_coords, &best_hit);
+    return .{
+        .t = best_hit.t,
+        .interp_coords = best_hit.interp_coords,
+        .geometric_normal = best_hit.geometric_normal,
     };
 }
 
@@ -442,10 +537,12 @@ pub fn intersectTlas(
     hit_out: *types.HitRecord,
 ) bool {
     const slab = initRaySlabData(ray);
+    const tlas_nodes = scene_tlas.tlas_nodes.ptr;
+    const blases = scene_tlas.blases.ptr;
     var best_hit = ClosestHit{ .t = hit_out.t };
     var root_t_near: F = undefined;
     if (!intersectAABB(
-        scene_tlas.tlas_nodes[0].bounding_box,
+        tlas_nodes[0].bounding_box,
         slab,
         best_hit.t,
         &root_t_near,
@@ -458,20 +555,20 @@ pub fn intersectTlas(
     var node_idx: u32 = 0;
 
     while (true) {
-        const node = &scene_tlas.tlas_nodes[node_idx];
+        const node = &tlas_nodes[node_idx];
         if (!node.isLeaf()) {
             const left_idx = node.first_child_or_blas;
             const right_idx = left_idx + 1;
             var t_near_left: F = undefined;
             var t_near_right: F = undefined;
             const hit_left = intersectAABB(
-                scene_tlas.tlas_nodes[left_idx].bounding_box,
+                tlas_nodes[left_idx].bounding_box,
                 slab,
                 best_hit.t,
                 &t_near_left,
             );
             const hit_right = intersectAABB(
-                scene_tlas.tlas_nodes[right_idx].bounding_box,
+                tlas_nodes[right_idx].bounding_box,
                 slab,
                 best_hit.t,
                 &t_near_right,
@@ -510,7 +607,7 @@ pub fn intersectTlas(
             for (start_blas..end_blas) |bb| {
                 intersectBlas(
                     ray,
-                    &scene_tlas.blases[bb],
+                    &blases[bb],
                     slab,
                     &best_hit,
                 );
@@ -537,7 +634,7 @@ pub fn intersectTlas(
     }
 }
 
-fn finalizeClosestHit(
+noinline fn finalizeClosestHit(
     ray: ray_mod.Ray,
     best_hit: ClosestHit,
     shading: types.ShadingType,
@@ -549,6 +646,7 @@ fn finalizeClosestHit(
     hit_out.elem_interp_coords = best_hit.interp_coords;
     hit_out.point_intersection = ray_mod.rayAtT(best_hit.t, ray);
     hit_out.normal_surface = best_hit.geometric_normal;
+    hit_out.emission = Vec3F.initZeros();
     hit_out.material = win_blas.material;
     hit_out.object_type = win_blas.object_type;
     hit_out.hit_blas_idx = win_blas.blas_idx;
@@ -585,16 +683,18 @@ pub fn intersectBlas(
     }
 }
 
-fn intersectBlasKernel(
+noinline fn intersectBlasKernel(
     comptime GK: type,
     ray: ray_mod.Ray,
     mesh_blas: *const bvh.Blas,
     slab: RaySlabData,
     best_hit: *ClosestHit,
 ) void {
+    const tree_nodes = mesh_blas.tree_nodes.ptr;
+    const leaf_coords = mesh_blas.leaf_coords.ptr;
     var root_t_near: F = undefined;
     if (!intersectAABB(
-        mesh_blas.tree_nodes[0].bounding_box,
+        tree_nodes[0].bounding_box,
         slab,
         best_hit.t,
         &root_t_near,
@@ -608,20 +708,20 @@ fn intersectBlasKernel(
     const proj_basis = GK.initBasis(ray);
 
     while (true) {
-        const node = &mesh_blas.tree_nodes[node_idx];
+        const node = &tree_nodes[node_idx];
         if (!node.isLeaf()) {
             const left_idx = node.first_child_or_elem;
             const right_idx = left_idx + 1;
             var t_near_left: F = undefined;
             var t_near_right: F = undefined;
             const hit_left = intersectAABB(
-                mesh_blas.tree_nodes[left_idx].bounding_box,
+                tree_nodes[left_idx].bounding_box,
                 slab,
                 best_hit.t,
                 &t_near_left,
             );
             const hit_right = intersectAABB(
-                mesh_blas.tree_nodes[right_idx].bounding_box,
+                tree_nodes[right_idx].bounding_box,
                 slab,
                 best_hit.t,
                 &t_near_right,
@@ -660,17 +760,15 @@ fn intersectBlasKernel(
             for (0..elem_count) |ll| {
                 const elem_idx: usize = elem_offset + ll;
                 const base = elem_idx * GK.coords_per_elem;
-                const elem_coords =
-                    mesh_blas.leaf_coords[base .. base + GK.coords_per_elem];
-                const elem_hit = GK.intersect(ray, proj_basis, elem_coords);
-
-                if (elem_hit.t < best_hit.t) {
-                    best_hit.t = elem_hit.t;
-                    best_hit.interp_coords = elem_hit.interp_coords;
-                    best_hit.geometric_normal = elem_hit.geometric_normal;
-                    best_hit.mesh_blas = mesh_blas;
-                    best_hit.elem_idx = elem_idx;
-                }
+                const elem_coords = leaf_coords[base .. base + GK.coords_per_elem];
+                GK.intersectClosest(
+                    ray,
+                    proj_basis,
+                    mesh_blas,
+                    elem_idx,
+                    elem_coords,
+                    best_hit,
+                );
             }
         }
 
@@ -697,6 +795,14 @@ const InitialGuess = struct {
     gh: Vec2F = Vec2F.initZeros(),
     t: F = 0.0,
 };
+
+inline fn fastMin(val_a: F, val_b: F) F {
+    return if (val_a < val_b) val_a else val_b;
+}
+
+inline fn fastMax(val_a: F, val_b: F) F {
+    return if (val_a > val_b) val_a else val_b;
+}
 
 inline fn safeInvDir(dir_comp: F) F {
     const eps_dir: F = if (F == f64) 1.0e-150 else 1.0e-18;

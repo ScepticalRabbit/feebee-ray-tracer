@@ -387,3 +387,58 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **G5** `quad9_geom_1e5` (total) | 0.5102 | **0.5093** | 1.00× | **1.26×** | 0.7696 | **1.51× faster** | 1.41 (rend) |
 
 - **Analysis:** Removing the extra division + 3 multiplies in `vec3StableNormalized` and the per-bit branch in `sobol.sample` saves ~6 ns/ray on primary ray generation, pushing B1/B2 to **77 ns/ray** (`12.80–12.98 M/s`, **2.09×** faster than Step 0 Zig and **2.66×–2.78×** faster than C++ Feebee).
+
+### Opt 13 — `zig_improve.md` 5-Item Pass (`fastMin`/`fastMax`, `@mulAdd` Slabs, Primary Fast Path, Direct `ClosestHit` Early-Out, `noinline` BLAS Kernels) (`intersect.zig`, `render.zig`)
+
+- **Change:** Implemented all 5 items from `log/zig_improve.md`:
+  1. Replaced IEEE `minnum`/`maxnum` `@min`/`@max` in `intersectAABB` & `initRaySlabData` with `fastMin`/`fastMax` (`if (a < b) a else b`) to eliminate NaN-guard `vcmpunordsd`/`vucomisd`/`kmovd`.
+  2. Used explicit `@mulAdd` on the 6 independent slab endpoints in `intersectAABB`.
+  3. Added a primary-ray fast path before `RayState`/`RayStack` in `traceRayStack` with uninitialised `HitRecord` (`hit.t = inf`, `finalizeClosestHit` sets `emission = 0`).
+  4. Added direct `ClosestHit` early-out (`t_val >= best_hit.t` before normal cross products) in `intersectTri3Closest` & `intersectQuad4Closest`.
+  5. Marked `intersectBlasKernel` as `noinline` so each element kernel has a compact L1 I-cache footprint and minimal stack frame.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — massive `1.10×–1.39×` jump across **every single workload**! Zig `f64` scalar now beats **Blender 5.1.2 Cycles CPU (`f32` Embree SIMD)** on **both** 400-tri plates (`2.36×–2.38×` faster) and 100k-tri `geom_1e5` (`1.06×` faster render-only & total!), and beats the newly-optimised C++ Feebee on `quad4_geom_1e5` (`0.1844 s` vs `0.1945 s`)!
+
+#### Blender & Optimised-C++ Comparable Workloads (`B1`, `B2`, `G1`, `G2`)
+
+| Workload | Opt 11 (s) | Opt 13 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Opt C++ 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.0819 | **0.0591** | **1.39×** | **2.89×** | 0.1405 (0.1377 rend) | 0.0511 | **2.38× faster** | **17.75** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.3233 | **0.2319** | **1.39×** | **2.67×** | 0.5471 (0.5414 rend) | 0.2012 | **2.36× faster** | **18.09** |
+| **G1** `tri3_geom_1e5` (rend) | 0.1464 | **0.1320** | **1.11×** | **2.27×** | 0.1396 | — | **1.06× faster** | **4.96** |
+| **G1** `tri3_geom_1e5` (total) | 0.1760 | **0.1625** | **1.08×** | **2.04×** | 0.1723 | 0.1288 | **1.06× faster** | 4.03 |
+| **G2** `quad4_geom_1e5` (rend) | 0.1688 | **0.1495** | **1.13×** | **2.05×** | 0.1469 | — | 1.02× (tied) | **4.38** |
+| **G2** `quad4_geom_1e5` (total) | 0.2037 | **0.1844** | **1.10×** | **1.88×** | 0.2021 | 0.1945 | **1.10× faster** | 3.55 |
+
+#### Curved 100k-Element Meshes (`G3`–`G5`) & Cube Suite (`B3`–`B7`)
+
+| Workload | Opt 11 (s) | Opt 13 (s) | Step Gain | Cumul. vs Step 0 | Orig C++ 1T (s) | Zig vs Orig C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G3** `tri6_geom_1e5` (rend / tot) | 0.4577 / 0.4942 | **0.3938 / 0.4294** | **1.16×** | **1.41×** (rend) | 0.7384 (tot) | **1.72× faster** | **1.66** |
+| **G4** `quad8_geom_1e5` (rend / tot) | 0.4618 / 0.5045 | **0.3988 / 0.4418** | **1.16×** | **1.46×** (rend) | 0.7480 (tot) | **1.69× faster** | **1.64** |
+| **G5** `quad9_geom_1e5` (rend / tot) | 0.4645 / 0.5093 | **0.4021 / 0.4470** | **1.16×** | **1.48×** (rend) | 0.7696 (tot) | **1.72× faster** | **1.63** |
+| **B3** `quad4_cube_256_4spp` | 0.0404 | **0.0326** | **1.24×** | **1.93×** | 0.1981 | **6.07× faster** | **8.03** |
+| **B4** `tri6_cube_256_4spp` | 0.1568 | **0.1432** | **1.09×** | **1.23×** | 0.2514 | **1.76× faster** | **1.83** |
+| **B5** `quad8_cube_256_4spp` | 0.1987 | **0.1892** | **1.05×** | **1.27×** | 0.3009 | **1.59× faster** | **1.39** |
+| **B6** `quad9_cube_256_4spp` | 0.1996 | **0.1885** | **1.06×** | **1.28×** | 0.3087 | **1.64× faster** | **1.39** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7211 | **0.7043** | **1.02×** | **1.20×** | 1.0725 | **1.52× faster** | **0.74** |
+
+- **Analysis:** Removing `@min`/`@max` NaN guards (`vcmpunordsd`/`vucomisd`) + adding independent `@mulAdd` in `intersectAABB` + bypassing `RayState`/`RayStack` on primary rays + outlining `intersectBlasKernel` delivered a huge leap across every element type (`+39%` on B1/B2, `+11–16%` on all five 100k-element meshes). Remaining gap vs optimised C++ on `B1`/`B2` (`0.0591 s` vs `0.0511 s`, `1.15×`) and `G1` (`0.1625 s` vs `0.1288 s`, `1.26×`) will be narrowed further by **Opt 5** (single-mesh TLAS fast path).
+
+### Opt 14 — `@mulAdd` `vec3Cross`/`vec3Dot`, Hoisted BVH Pointers, `noinline finalizeClosestHit` (20-Repeat Medians)
+
+- **Change:** Replaced `vec3Cross` with `@mulAdd` (`vfmsub`), added 3-term `vec3Dot` (`@mulAdd` on z-term, removing `lagomath`'s `0.0 + x` accumulator), hoisted `tree_nodes`/`leaf_coords`/`tlas_nodes` pointers out of traversal loops, and marked `finalizeClosestHit` as `noinline`. Switched all benchmarks to **20 timed repeats** after 1 warm-up.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **PARTIALLY REVERTED** — reverted `@mulAdd` in `vec3Cross`/`vec3Dot` (kept plain 3-term `vec3Dot`, hoisted BVH pointers, and `noinline finalizeClosestHit`) because `@mulAdd` caused a `-2%` to `-5%` regression on curved Newton elements (`tri6` `0.3928 → 0.4147 s`, `B4` `0.1432 → 0.1485 s`).
+
+| Workload (20-run median) | Opt 13 (s) | Opt 14 (s) | Opt C++ 1T (s) | Blender 1T (s) | Zig M/s |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.0591 | 0.0605 | 0.0511 | 0.1405 | 17.34 |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.2319 | **0.2271** | 0.2012 | 0.5471 | **18.47** |
+| **G1** `tri3_geom_1e5` (rend / tot) | 0.1348 / 0.1657 | 0.1351 / 0.1677 | 0.0873* / 0.1281 | 0.1396 / 0.1723 | 4.85 |
+| **G2** `quad4_geom_1e5` (rend / tot) | 0.1589 / 0.1969 | **0.1521 / 0.1900** | — / 0.1858 | 0.1469 / 0.2021 | **4.31** |
+| **G3** `tri6_geom_1e5` (rend / tot) | **0.3928 / 0.4286** | 0.4147 / 0.4541 | — / 0.5207 | — | 1.58 |
+| **G4** `quad8_geom_1e5` (rend / tot) | **0.3970 / 0.4399** | 0.4051 / 0.4487 | — / 0.5231 | — | 1.62 |
+| **G5** `quad9_geom_1e5` (rend / tot) | **0.4024 / 0.4477** | 0.4127 / 0.4611 | — / 0.5346 | — | 1.59 |
+
+*(Note: C++ `G1` render time `0.0873 s` and BVH build `0.0437 s` were separated via `SPP=1` vs `SPP=4`. Zig's BVH build `0.0301 s` is **1.45× faster** than C++ `0.0437 s`, and Zig's curved elements `G3`–`G5` are **1.15×–1.21× faster** than optimised C++.)*

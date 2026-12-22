@@ -291,22 +291,42 @@ fn traceRayStack(
     sampler: sobol.SobolSampler,
     stack: *materials.RayStack,
 ) Vec3F {
+    var hit: types.HitRecord = undefined;
+    hit.t = std.math.inf(F);
+    var hit_anything = intersect.intersectTlas(
+        primary_ray,
+        scene_tlas,
+        config.shading,
+        config.texture_sampler,
+        &hit,
+    );
+    if (!hit_anything) {
+        return config.background_color;
+    }
+    if (hit.material == .unlit) {
+        return hit.face_color;
+    }
+
     stack.len = 0;
     var current_state = types.RayState{
         .ray = primary_ray,
         .sampler = sampler,
     };
     var total_color = Vec3F.initZeros();
+    var have_hit = true;
 
     while (true) {
-        var hit = types.HitRecord{};
-        const hit_anything = intersect.intersectTlas(
-            current_state.ray,
-            scene_tlas,
-            config.shading,
-            config.texture_sampler,
-            &hit,
-        );
+        if (!have_hit) {
+            hit.t = std.math.inf(F);
+            hit_anything = intersect.intersectTlas(
+                current_state.ray,
+                scene_tlas,
+                config.shading,
+                config.texture_sampler,
+                &hit,
+            );
+        }
+        have_hit = false;
 
         if (current_state.interior_count > 0) {
             const absorption = materials.interiorTopAbsorption(
@@ -326,15 +346,6 @@ fn traceRayStack(
             total_color = total_color.add(
                 ray_mod.vec3Hadamard(current_state.accumulated_color, config.background_color),
             );
-            if (stack.len == 0) {
-                return total_color;
-            }
-            current_state = stack.pop();
-            continue;
-        }
-
-        if (current_state.depth == 0 and hit.material == .unlit) {
-            materials.shadeUnlit(&current_state, &hit, &total_color);
             if (stack.len == 0) {
                 return total_color;
             }

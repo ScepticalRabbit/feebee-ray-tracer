@@ -136,11 +136,14 @@ Guide.
 - **Current behaviour:**
   - On **every** Newton iteration (up to 30 iterations per element test on `TRI6`, `QUAD8`, `QUAD9`):
     1. `evaluateSurface(N, xi, eta, &nodes)` computes `shapeWeights(N, xi, eta)` and loops `0..N` over `nodes`.
-    2. `shapefun.faceJacobian(N, xi, eta, &nodes)` immediately recomputes all the `(1 ± xi)`, `(1 ± eta)`, `xi^2`, `eta^2` polynomials for `dN/dxi` and `dN/deta`, and loops `0..N` over `nodes` a second time.
+    2. `shapefun.faceJacobian(N, xi, eta, &nodes)` immediately recomputes all the `(1 ± xi)`, `(1 ± eta)`, `xi^2`, `eta^2` polynomials for `dN/dxi` and `dN/deta`, and loops `0..N` over `
+    nodes` a second time.
     3. `ray_mod.vec3Norm(resid) < res_tol` executes a hardware `@sqrt` on every iteration just to compare against `res_tol`.
 - **Proposed change:**
-  1. Add a fused `shapefun.evalSurfAndJacobian(comptime N: usize, xi: F, eta: F, nodes: *const [N]Vec3F)` helper that computes `N_i`, `dN_i/dxi`, and `dN_i/deta` together using shared polynomial terms and accumulates `surf_pt`, `d_xi`, and `d_eta` in a single pass over `nodes`.
-  2. Precompute `const res_tol_sq = res_tol * res_tol;` before the Newton loop and check `ray_mod.vec3NormSq(resid) < res_tol_sq`, removing `@sqrt` from every iteration.
+  1. Add a fused `shapefun.evalSurfAndJacobian(comptime N: usize, xi: F, eta: F, nodes: *con
+  st [N]Vec3F)` helper that computes `N_i`, `dN_i/dxi`, and `dN_i/deta` together using shared polynomial terms and accumulates `surf_pt`, `d_xi`, and `d_eta` in a single pass over `nodes`.
+  2. Precompute `const res_tol_sq = res_tol * res_tol;` before the Newton loop and check 
+ `ray_mod.vec3NormSq(resid) < res_tol_sq`, removing `@sqrt` from every iteration.
 - **Expected impact:** Directly attacks the hottest inner loop of curved elements (B4 `TRI6`, B5/B7 `QUAD8`, B6 `QUAD9`). Expect a substantial speedup on all curved-element benchmarks.
 - **Parity risk:** Very low (`vec3NormSq(r) < tol * tol` is algebraically equivalent to `vec3Norm(r) < tol` for `tol >= 1e-12` in `f64`, well above subnormal range).
 
