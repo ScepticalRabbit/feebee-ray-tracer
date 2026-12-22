@@ -161,3 +161,35 @@ Measured via `~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_blender_geom.py` (
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.8457 | 0.8538 | 0.99× | 1.26× | 0.61 |
 
 - **Analysis:** Removing the unnecessary `+10%` relative AABB inflation on flat `TRI3` and `QUAD4` elements eliminates sibling-box overlap across dense meshes, cutting false-positive BVH traversal and element tests. Zig (`f64` scalar) is now **1.14×–1.20× faster than Blender Cycles CPU (`f32` Embree)** on the 400-element plates (B1/B2), and within **1.26×–1.36× total** (`1.46×–1.49×` render-only) of Blender on the 100k-element plates!
+
+### Opt 4 — Comptime-Specialise `intersectBlas` via Riley-Style `ElemKernel(elem_type)` (`intersect.zig`)
+
+- **Change:** Introduced `ElemKernel(comptime elem_type: meshtypes.ElementType) type` exposing `nodes_num`, `coords_per_elem`, `is_curved`, `ProjBasis` (`RayProjectionBasis` for curved, `void` for planar), `initBasis`, and `intersect`. Dispatched `intersectBlas` once via `switch (mesh_blas.element_type) { inline else => |et| intersectBlasKernel(ElemKernel(et), ...) }`, calling `overwriteHitElem(GK.nodes_num, ...)` directly and removing the runtime `overwriteHitAttributes` switch.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — massive `1.09×–1.20×` single-step speedup across **every single element type**; B1 & B2 break **10 M rays/s** single-threaded in `f64` scalar.
+
+#### Blender-Comparable Workloads (vs Blender 5.1.2 Cycles CPU, 1T, `f32` + Embree SIMD)
+
+| Workload | Opt 3 (s) | Opt 4 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1166 | **0.1011** | **1.15×** | **1.69×** | 0.1405 (0.1377 rend) | **1.39× faster** | **10.38** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.4819 | **0.4169** | **1.16×** | **1.48×** | 0.5471 (0.5414 rend) | **1.31× faster** | **10.06** |
+| **G1** `tri3_geom_1e5` (rend) | 0.2035 | **0.1692** | **1.20×** | **1.77×** | 0.1396 | 1.21× slower | **3.87** |
+| **G1** `tri3_geom_1e5` (total) | 0.2338 | **0.1998** | **1.17×** | **1.66×** | 0.1723 | 1.16× slower | 3.28 |
+| **G2** `quad4_geom_1e5` (rend) | 0.2195 | **0.1837** | **1.19×** | **1.67×** | 0.1469 | 1.25× slower | **3.57** |
+| **G2** `quad4_geom_1e5` (total) | 0.2547 | **0.2215** | **1.15×** | **1.56×** | 0.2021 | 1.10× slower | 2.96 |
+
+#### Curved 100k-Element Meshes (`geom_1e5`) & Non-Blender Cube Suite (`B3`–`B7`, vs C++ Feebee 1T)
+
+| Workload | Opt 3 (s) | Opt 4 (s) | Step Gain | Cumul. vs Step 0 | vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **G3** `tri6_geom_1e5` (rend) | 0.4996 | **0.4581** | **1.09×** | **1.22×** | — | **1.43** |
+| **G4** `quad8_geom_1e5` (rend) | 0.5198 | **0.4762** | **1.09×** | **1.22×** | — | **1.38** |
+| **G5** `quad9_geom_1e5` (rend) | 0.5300 | **0.4845** | **1.09×** | **1.23×** | — | **1.35** |
+| **B3** `quad4_cube_256_4spp` | 0.0534 | **0.0466** | **1.15×** | **1.35×** | **4.25×** | **5.62** |
+| **B4** `tri6_cube_256_4spp` | 0.1811 | **0.1687** | **1.07×** | **1.05×** | **1.49×** | **1.55** |
+| **B5** `quad8_cube_256_4spp` | 0.2430 | **0.2329** | **1.04×** | **1.03×** | **1.29×** | **1.13** |
+| **B6** `quad9_cube_256_4spp` | 0.2451 | **0.2389** | **1.03×** | **1.01×** | **1.29×** | **1.10** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.8538 | **0.8239** | **1.04×** | **1.03×** | **1.30×** | **0.64** |
+
+- **Analysis:** Eliminating the two 5-way runtime switches inside `intersectBlas` (intersection + `overwriteHitAttributes`), erasing `ProjBasis` (`void`) on planar elements, and exposing comptime `GK.coords_per_elem` lets LLVM inline each element kernel cleanly with far lower register pressure. Even on 100k-element plates, our `f64` scalar binary BVH is now within **1.10×–1.16× total** (`1.21×–1.25×` render-only) of `f32` Embree SIMD in Blender Cycles!

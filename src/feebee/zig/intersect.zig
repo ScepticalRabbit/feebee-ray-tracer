@@ -12,6 +12,7 @@ const F = buildconfig.F;
 const Vec2F = buildconfig.Vec2F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
+const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const shapefun = @import("shapefun.zig");
@@ -38,6 +39,35 @@ pub const RaySlabData = struct {
     t_lo: F,
     t_hi: F,
 };
+
+pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
+    return struct {
+        pub const nodes_num: usize = elem_type.nodesPerElem();
+        pub const coords_per_elem: usize = nodes_num * types.node_coords_dim;
+        pub const is_curved: bool = (elem_type == .tri6 or
+            elem_type == .quad8 or
+            elem_type == .quad9);
+        pub const ProjBasis: type = if (is_curved) RayProjectionBasis else void;
+
+        pub inline fn initBasis(ray: ray_mod.Ray) ProjBasis {
+            return if (is_curved) buildRayProjectionBasis(ray) else {};
+        }
+
+        pub inline fn intersect(
+            ray: ray_mod.Ray,
+            proj_basis: ProjBasis,
+            elem_coords: []const F,
+        ) ElemHit {
+            return switch (elem_type) {
+                .tri3 => intersectTri3(ray, elem_coords),
+                .quad4 => intersectQuad4(ray, elem_coords),
+                .tri6 => intersectCurvedElem(6, ray, proj_basis, elem_coords),
+                .quad8 => intersectCurvedElem(8, ray, proj_basis, elem_coords),
+                .quad9 => intersectCurvedElem(9, ray, proj_basis, elem_coords),
+            };
+        }
+    };
+}
 
 const TraversalEntry = struct {
     node_idx: u32,
@@ -492,6 +522,28 @@ pub fn intersectBlas(
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
 ) void {
+    switch (mesh_blas.element_type) {
+        inline else => |elem_type| intersectBlasKernel(
+            ElemKernel(elem_type),
+            ray,
+            mesh_blas,
+            slab,
+            shading,
+            sampler_type,
+            hit_out,
+        ),
+    }
+}
+
+fn intersectBlasKernel(
+    comptime GK: type,
+    ray: ray_mod.Ray,
+    mesh_blas: *const bvh.Blas,
+    slab: RaySlabData,
+    shading: types.ShadingType,
+    sampler_type: types.TextureSampler,
+    hit_out: *types.HitRecord,
+) void {
     var root_t_near: F = undefined;
     if (!intersectAABB(
         mesh_blas.tree_nodes[0].bounding_box,
@@ -505,16 +557,7 @@ pub fn intersectBlas(
     var stack: [types.max_bvh_stack]TraversalEntry = undefined;
     var stack_len: usize = 0;
     var node_idx: u32 = 0;
-
-    const nodes_per_elem = mesh_blas.element_type.nodesPerElem();
-    const coords_per_elem = nodes_per_elem * types.node_coords_dim;
-    const is_curved = (mesh_blas.element_type == .tri6 or
-        mesh_blas.element_type == .quad8 or
-        mesh_blas.element_type == .quad9);
-    const proj_basis: RayProjectionBasis = if (is_curved)
-        buildRayProjectionBasis(ray)
-    else
-        undefined;
+    const proj_basis = GK.initBasis(ray);
 
     while (true) {
         const node = &mesh_blas.tree_nodes[node_idx];
@@ -568,15 +611,10 @@ pub fn intersectBlas(
             const elem_count: usize = node.element_count;
             for (0..elem_count) |ll| {
                 const elem_idx: usize = elem_offset + ll;
-                const base = elem_idx * coords_per_elem;
-                const elem_coords = mesh_blas.leaf_coords[base .. base + coords_per_elem];
-                const elem_hit: ElemHit = switch (mesh_blas.element_type) {
-                    .tri3 => intersectTri3(ray, elem_coords),
-                    .quad4 => intersectQuad4(ray, elem_coords),
-                    .tri6 => intersectCurvedElem(6, ray, proj_basis, elem_coords),
-                    .quad8 => intersectCurvedElem(8, ray, proj_basis, elem_coords),
-                    .quad9 => intersectCurvedElem(9, ray, proj_basis, elem_coords),
-                };
+                const base = elem_idx * GK.coords_per_elem;
+                const elem_coords =
+                    mesh_blas.leaf_coords[base .. base + GK.coords_per_elem];
+                const elem_hit = GK.intersect(ray, proj_basis, elem_coords);
 
                 if (elem_hit.t < hit_out.t) {
                     hit_out.t = elem_hit.t;
@@ -589,7 +627,8 @@ pub fn intersectBlas(
                     hit_out.hit_blas_priority = mesh_blas.priority;
                     hit_out.refractive_index = mesh_blas.refractive_index;
                     hit_out.thickness = mesh_blas.thickness;
-                    overwriteHitAttributes(
+                    overwriteHitElem(
+                        GK.nodes_num,
                         mesh_blas,
                         elem_idx,
                         shading,
@@ -877,22 +916,6 @@ fn solveLinear3x3Cols(col0: Vec3F, col1: Vec3F, col2: Vec3F, rhs: Vec3F) ?Vec3F 
     const x1 = rhs.dot(ray_mod.vec3Cross(col2, col0)) * inv_det;
     const x2 = rhs.dot(ray_mod.vec3Cross(col0, col1)) * inv_det;
     return lagomath.initVec3(F, x0, x1, x2);
-}
-
-fn overwriteHitAttributes(
-    mesh_blas: *const bvh.Blas,
-    elem_idx: usize,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
-    hit_out: *types.HitRecord,
-) void {
-    switch (mesh_blas.element_type) {
-        .tri3 => overwriteHitElem(3, mesh_blas, elem_idx, shading, sampler_type, hit_out),
-        .quad4 => overwriteHitElem(4, mesh_blas, elem_idx, shading, sampler_type, hit_out),
-        .tri6 => overwriteHitElem(6, mesh_blas, elem_idx, shading, sampler_type, hit_out),
-        .quad8 => overwriteHitElem(8, mesh_blas, elem_idx, shading, sampler_type, hit_out),
-        .quad9 => overwriteHitElem(9, mesh_blas, elem_idx, shading, sampler_type, hit_out),
-    }
 }
 
 fn overwriteHitElem(
