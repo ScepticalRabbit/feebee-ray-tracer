@@ -292,15 +292,13 @@ fn traceRayStack(
     stack: *materials.RayStack,
 ) Vec3F {
     stack.len = 0;
-    stack.push(.{
+    var current_state = types.RayState{
         .ray = primary_ray,
         .sampler = sampler,
-    });
-
+    };
     var total_color = Vec3F.initZeros();
 
-    while (stack.len > 0) {
-        var current_state = stack.pop();
+    while (true) {
         var hit = types.HitRecord{};
         const hit_anything = intersect.intersectTlas(
             current_state.ray,
@@ -328,6 +326,19 @@ fn traceRayStack(
             total_color = total_color.add(
                 ray_mod.vec3Hadamard(current_state.accumulated_color, config.background_color),
             );
+            if (stack.len == 0) {
+                return total_color;
+            }
+            current_state = stack.pop();
+            continue;
+        }
+
+        if (current_state.depth == 0 and hit.material == .unlit) {
+            materials.shadeUnlit(&current_state, &hit, &total_color);
+            if (stack.len == 0) {
+                return total_color;
+            }
+            current_state = stack.pop();
             continue;
         }
 
@@ -358,24 +369,21 @@ fn traceRayStack(
                 std.math.minInt(i32);
 
             if (hit.hit_blas_priority < top_priority) {
-                var next_state = current_state;
                 _ = materials.interiorToggle(
-                    &next_state.interior_list,
-                    &next_state.interior_count,
+                    &current_state.interior_list,
+                    &current_state.interior_count,
                     hit.hit_blas_idx,
                     hit.hit_blas_priority,
                     hit.refractive_index,
                     hit.face_color,
                 );
                 const pt_norm = ray_mod.vec3Norm(hit.point_intersection);
-                next_state.ray.origin = hit.point_intersection.add(
+                current_state.ray.origin = hit.point_intersection.add(
                     current_state.ray.direction.mulScal(adaptive_offset),
                 );
-                next_state.ray.direction = current_state.ray.direction;
-                next_state.ray.t_min = buildconfig.tol.spawned_t_min_base *
+                current_state.ray.t_min = buildconfig.tol.spawned_t_min_base *
                     @max(@as(F, 1.0), pt_norm);
-                next_state.ray.t_max = std.math.inf(F);
-                stack.push(next_state);
+                current_state.ray.t_max = std.math.inf(F);
                 continue;
             }
         }
@@ -385,6 +393,10 @@ fn traceRayStack(
             total_color = total_color.add(
                 ray_mod.vec3Hadamard(current_state.accumulated_color, fallback),
             );
+            if (stack.len == 0) {
+                return total_color;
+            }
+            current_state = stack.pop();
             continue;
         }
 
@@ -399,28 +411,38 @@ fn traceRayStack(
                 total_color = total_color.add(
                     ray_mod.vec3Hadamard(current_state.accumulated_color, hit.emission),
                 );
+                if (stack.len == 0) {
+                    return total_color;
+                }
+                current_state = stack.pop();
                 continue;
             }
         }
 
         switch (hit.material) {
-            .unlit => materials.shadeUnlit(&current_state, &hit, &total_color),
-            .diffuse => materials.shadeDiffuse(
-                &current_state,
-                &hit,
-                albedo,
-                adaptive_offset,
-                stack,
-                &total_color,
-            ),
-            .specular => materials.shadeSpecular(
-                &current_state,
-                &hit,
-                albedo,
-                adaptive_offset,
-                stack,
-                &total_color,
-            ),
+            .unlit => {
+                materials.shadeUnlit(&current_state, &hit, &total_color);
+            },
+            .diffuse => {
+                materials.shadeDiffuse(
+                    albedo,
+                    adaptive_offset,
+                    &hit,
+                    &current_state,
+                    &total_color,
+                );
+                continue;
+            },
+            .specular => {
+                materials.shadeSpecular(
+                    albedo,
+                    adaptive_offset,
+                    &hit,
+                    &current_state,
+                    &total_color,
+                );
+                continue;
+            },
             .refractive => switch (hit.object_type) {
                 .solid => materials.shadeRefractive(
                     .solid,
@@ -444,7 +466,10 @@ fn traceRayStack(
                 ),
             },
         }
-    }
 
-    return total_color;
+        if (stack.len == 0) {
+            return total_color;
+        }
+        current_state = stack.pop();
+    }
 }

@@ -303,3 +303,55 @@ Measured via `OMP_NUM_THREADS=1 ~/pyvale/.venv/bin/python out/perf_vs_cpp/bench_
 | **B7** `quad8_cube_diffuse_256_8spp` | 0.7334 | 0.7346 | 1.00× | **1.46× faster** than C++ | 0.71 |
 
 - **Analysis:** LLVM's LICM in `ReleaseFast` already hoists loop-invariant pixel coordinates, and the ~0.5 ns/ray saved is `< 0.5%` of total ray time. No regression and cleaner code.
+
+### Opt 10.2 — Comptime-Specialise `renderImageSingleThread` on `is_thin_lens`, `use_adaptive`, `grayscale` (`render.zig`)
+
+- **Change:** Dispatched `renderImageSingleThread` through an 8-way `RenderLoopMode` comptime enum (`inline else`) to compile out `is_thin_lens`, `use_adaptive`, and `grayscale` branches.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **REVERTED** — no gain (`0.94×–1.02×`); removed to avoid unnecessary 8× comptime code bloat.
+
+| Workload | Opt 10.1 (s) | Opt 10.2 (s) | Step Gain | Comparison | M rays/s |
+| :--- | ---: | ---: | ---: | :--- | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1018 | 0.1008 | 1.01× | **1.39× faster** than Blender | 10.40 |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.3810 | 0.3899 | 0.98× | **1.40× faster** than Blender | 10.76 |
+| **G1** `tri3_geom_1e5` (rend / tot) | 0.1531 / 0.1829 | 0.1632 / 0.1929 | 0.94× | 1.17× / 1.12× vs Blender | 4.02 |
+| **G2** `quad4_geom_1e5` (rend / tot) | 0.1740 / 0.2092 | 0.1801 / 0.2160 | 0.97× | 1.23× / 1.07× vs Blender | 3.64 |
+| **B3** `quad4_cube_256_4spp` | 0.0447 | 0.0438 | 1.02× | **4.52× faster** than C++ | 5.98 |
+| **B4** `tri6_cube_256_4spp` | 0.1631 | 0.1618 | 1.01× | **1.55× faster** than C++ | 1.62 |
+| **B5** `quad8_cube_256_4spp` | 0.2066 | 0.2087 | 0.99× | **1.44× faster** than C++ | 1.26 |
+| **B6** `quad9_cube_256_4spp` | 0.2031 | 0.2051 | 0.99× | **1.51× faster** than C++ | 1.28 |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7346 | 0.7385 | 0.99× | **1.45× faster** than C++ | 0.71 |
+
+- **Analysis:** All three flags are frame-constant, so hardware branch prediction is already ~100% accurate. Unlike Opt 4 (`ElemKernel`), specialising the outer pixel loop does not unlock any new inner-loop inlining, and the 8 generated copies slightly hurt instruction-cache locality on `geom_1e5`.
+
+### Opt 9 — In-Place Iterative Ray Loop, Primary `.unlit` Fast Path & Uninitialised `interior_list` (`types.zig`, `materials.zig`, `render.zig`)
+
+- **Change:** Left `RayState.interior_list` uninitialised (`= undefined`, always guarded by `interior_count: u8 = 0`), kept `current_state` in a local variable in `traceRayStack` (eliminating per-primary-ray 744-byte `stack.push` + `stack.pop`), mutated `current_state` in-place in `shadeDiffuse`, `shadeSpecular`, and Schmidt false-hit toggle, and added a primary `.unlit` fast path skipping `adaptive_offset`.
+- **Parity:** `zig build test-unit`, `zig build test-fast -Doptimize=ReleaseFast`, and `geom_1e5` checksums (`0.500000`) — **PASS**.
+- **Outcome:** **KEPT** — huge `1.04×–1.16×` single-step speedup across all planar and cube workloads; B1 & B2 hit **12 M rays/s** single-threaded (`1.57×–1.60×` faster than Blender Cycles), and 100k `quad4` total time (`0.2018 s`) ties/edges out Blender (`0.2021 s`)!
+
+#### Blender-Comparable Workloads (vs Blender 5.1.2 Cycles CPU, 1T, `f32` + Embree SIMD)
+
+| Workload | Opt 10.1 (s) | Opt 9 (s) | Step Gain | Cumul. vs Step 0 | Blender 1T (s) | Zig vs Blender | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B1** `tri3_plate_256_16spp` (tot) | 0.1018 | **0.0876** | **1.16×** | **1.95×** | 0.1405 (0.1377 rend) | **1.60× faster** | **11.97** |
+| **B2** `tri3_plate_512_16spp` (tot) | 0.3810 | **0.3479** | **1.10×** | **1.78×** | 0.5471 (0.5414 rend) | **1.57× faster** | **12.06** |
+| **G1** `tri3_geom_1e5` (rend) | 0.1531 | **0.1477** | **1.04×** | **2.03×** | 0.1396 | **1.06× slower** | **4.44** |
+| **G1** `tri3_geom_1e5` (total) | 0.1829 | **0.1787** | **1.02×** | **1.86×** | 0.1723 | **1.04× slower** | 3.67 |
+| **G2** `quad4_geom_1e5` (rend) | 0.1740 | **0.1663** | **1.05×** | **1.85×** | 0.1469 | **1.13× slower** | **3.94** |
+| **G2** `quad4_geom_1e5` (total) | 0.2092 | **0.2018** | **1.04×** | **1.72×** | 0.2021 | **1.00× (tied)** | 3.25 |
+
+#### Non-Blender Workloads (`B3`–`B7` & Curved `geom_1e5`, vs C++ Feebee 1T)
+
+| Workload | Opt 10.1 (s) | Opt 9 (s) | Step Gain | Cumul. vs Step 0 | C++ 1T (s) | Zig vs C++ | M rays/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **B3** `quad4_cube_256_4spp` | 0.0447 | **0.0418** | **1.07×** | **1.50×** | 0.1981 | **4.74× faster** | **6.27** |
+| **B4** `tri6_cube_256_4spp` | 0.1631 | **0.1592** | **1.02×** | **1.11×** | 0.2514 | **1.58× faster** | **1.65** |
+| **B5** `quad8_cube_256_4spp` | 0.2066 | **0.2015** | **1.03×** | **1.19×** | 0.3009 | **1.49× faster** | **1.30** |
+| **B6** `quad9_cube_256_4spp` | 0.2031 | **0.2029** | 1.00× | **1.19×** | 0.3087 | **1.52× faster** | **1.29** |
+| **B7** `quad8_cube_diffuse_256_8spp` | 0.7346 | **0.7313** | 1.00× | **1.16×** | 1.0725 | **1.47× faster** | **0.72** |
+| **G3** `tri6_geom_1e5` (total) | 0.5033 | **0.4945** | **1.02×** | **1.21×** | 0.7384 | **1.49× faster** | 1.43 (rend) |
+| **G4** `quad8_geom_1e5` (total) | 0.5209 | **0.5082** | **1.02×** | **1.23×** | 0.7480 | **1.47× faster** | 1.41 (rend) |
+| **G5** `quad9_geom_1e5` (total) | 0.5146 | **0.5102** | **1.01×** | **1.26×** | 0.7696 | **1.51× faster** | 1.41 (rend) |
+
+- **Analysis:** Eliminating 640 bytes of dead `interior_list` zero-initialisation and 1.5 KB of per-ray `RayStack` push/pop copying slashes per-ray fixed overhead by ~14 ns/ray (taking B1 down to **83.5 ns/ray**, `11.97 M/s`, and B2 to **82.9 ns/ray**, `12.06 M/s`). On 100k elements, Zig `f64` scalar is now **2.07×–2.63× faster than C++ Feebee** on planar meshes and **1.47×–1.51× faster** on curved meshes.

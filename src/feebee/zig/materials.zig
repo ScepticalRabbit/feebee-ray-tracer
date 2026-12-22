@@ -154,11 +154,10 @@ pub fn shadeUnlit(
 }
 
 pub fn shadeDiffuse(
-    current_state: *const types.RayState,
-    hit: *types.HitRecord,
     albedo: Vec3F,
     offset: F,
-    stack: *RayStack,
+    hit: *types.HitRecord,
+    current_state: *types.RayState,
     total_color: *Vec3F,
 ) void {
     total_color.* = total_color.add(
@@ -202,28 +201,20 @@ pub fn shadeDiffuse(
     }
 
     const pt_norm = ray_mod.vec3Norm(hit.point_intersection);
-    const ray_new = ray_mod.Ray{
+    current_state.ray = .{
         .origin = hit.point_intersection.add(normal_geo.mulScal(offset)),
         .direction = new_dir,
         .t_min = buildconfig.tol.spawned_t_min_base * @max(@as(F, 1.0), pt_norm),
     };
-
-    stack.push(.{
-        .ray = ray_new,
-        .accumulated_color = next_color,
-        .interior_list = current_state.interior_list,
-        .sampler = current_state.sampler,
-        .depth = current_state.depth + 1,
-        .interior_count = current_state.interior_count,
-    });
+    current_state.accumulated_color = next_color;
+    current_state.depth += 1;
 }
 
 pub fn shadeSpecular(
-    current_state: *const types.RayState,
-    hit: *types.HitRecord,
     albedo: Vec3F,
     offset: F,
-    stack: *RayStack,
+    hit: *types.HitRecord,
+    current_state: *types.RayState,
     total_color: *Vec3F,
 ) void {
     total_color.* = total_color.add(
@@ -248,20 +239,13 @@ pub fn shadeSpecular(
     }
 
     const pt_norm = ray_mod.vec3Norm(hit.point_intersection);
-    const ray_new = ray_mod.Ray{
+    current_state.ray = .{
         .origin = hit.point_intersection.add(normal_geo.mulScal(offset)),
         .direction = ray_mod.vec3StableNormalized(reflected),
         .t_min = buildconfig.tol.spawned_t_min_base * @max(@as(F, 1.0), pt_norm),
     };
-
-    stack.push(.{
-        .ray = ray_new,
-        .accumulated_color = next_color,
-        .interior_list = current_state.interior_list,
-        .sampler = current_state.sampler,
-        .depth = current_state.depth + 1,
-        .interior_count = current_state.interior_count,
-    });
+    current_state.accumulated_color = next_color;
+    current_state.depth += 1;
 }
 
 pub fn shadeRefractive(
