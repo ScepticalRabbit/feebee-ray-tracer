@@ -12,6 +12,7 @@ const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
+const bvh_simd = @import("bvh_simd.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -110,6 +111,10 @@ pub const Blas = struct {
     /// Reordered leaf-contiguous solid colors `[total_elems * 3]` or UVs
     /// `[total_elems * nodes_per_elem * 2]`.
     leaf_attrs: []F,
+    /// SIMD SoA packed TRI3 leaves (empty when `simd_leaf == .off` or non-TRI3).
+    leaf_tri3_packs: []bvh_simd.Tri3LeafPack = &.{},
+    /// SIMD SoA packed QUAD4 leaves (empty when `simd_leaf == .off` or non-QUAD4).
+    leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{},
     bounding_box: AABB,
     element_type: meshtypes.ElementType,
     surface_type: types.SurfaceType,
@@ -123,9 +128,17 @@ pub const Blas = struct {
 
     pub fn deinit(self: *Blas, outer_alloc: std.mem.Allocator) void {
         outer_alloc.free(self.tree_nodes);
-        outer_alloc.free(self.leaf_coords);
+        if (self.leaf_coords.len > 0) {
+            outer_alloc.free(self.leaf_coords);
+        }
         outer_alloc.free(self.leaf_normals);
         outer_alloc.free(self.leaf_attrs);
+        if (self.leaf_tri3_packs.len > 0) {
+            outer_alloc.free(self.leaf_tri3_packs);
+        }
+        if (self.leaf_quad4_packs.len > 0) {
+            outer_alloc.free(self.leaf_quad4_packs);
+        }
     }
 };
 
@@ -581,13 +594,14 @@ fn buildSingleBlasSerial(
         .min_element_idx = 0,
     });
 
+    const max_leaf_elems = bvh_simd.leafMaxElements(mesh.element_type);
     while (stack.items.len > 0) {
         const task = stack.pop().?;
         const node_idx = task.node_idx;
         const min_elem = task.min_element_idx;
         const count = task.element_count;
 
-        if (count <= types.max_elements_per_leaf) {
+        if (count <= max_leaf_elems) {
             nodes_list.items[node_idx].element_count = @intCast(count);
             nodes_list.items[node_idx].bounding_box = createNodeAABB(
                 elem_aabbs,
@@ -657,8 +671,13 @@ fn buildSingleBlasSerial(
     const tree_nodes = try outer_alloc.dupe(BlasNode, nodes_list.items);
     errdefer outer_alloc.free(tree_nodes);
 
-    const leaf_coords = try outer_alloc.alloc(F, elem_count * coords_per_elem);
-    errdefer outer_alloc.free(leaf_coords);
+    const use_simd_leaf = bvh_simd.usesSimdLeaf(mesh.element_type);
+    const need_leaf_coords = !use_simd_leaf or mesh.element_type != .tri3;
+    const leaf_coords: []F = if (need_leaf_coords)
+        try outer_alloc.alloc(F, elem_count * coords_per_elem)
+    else
+        &.{};
+    errdefer if (leaf_coords.len > 0) outer_alloc.free(leaf_coords);
 
     const leaf_normals = try outer_alloc.alloc(F, elem_count * coords_per_elem);
     errdefer outer_alloc.free(leaf_normals);
@@ -666,21 +685,75 @@ fn buildSingleBlasSerial(
     const leaf_attrs = try outer_alloc.alloc(F, elem_count * attrs_per_elem);
     errdefer outer_alloc.free(leaf_attrs);
 
+    var total_packs: usize = 0;
+    if (use_simd_leaf) {
+        for (tree_nodes) |node| {
+            if (node.isLeaf()) {
+                total_packs += bvh_simd.packsForLeaf(node.element_count);
+            }
+        }
+    }
+
+    const leaf_tri3_packs: []bvh_simd.Tri3LeafPack = if (use_simd_leaf and
+        mesh.element_type == .tri3)
+        try outer_alloc.alloc(bvh_simd.Tri3LeafPack, total_packs)
+    else
+        &.{};
+    errdefer if (leaf_tri3_packs.len > 0) outer_alloc.free(leaf_tri3_packs);
+
+    const leaf_quad4_packs: []bvh_simd.Quad4LeafPack = if (use_simd_leaf and
+        mesh.element_type == .quad4)
+        try outer_alloc.alloc(bvh_simd.Quad4LeafPack, total_packs)
+    else
+        &.{};
+    errdefer if (leaf_quad4_packs.len > 0) outer_alloc.free(leaf_quad4_packs);
+
     const frame_color_base = frame_idx * elem_count * types.node_coords_dim;
     var cursor_elem: usize = 0;
+    var cursor_pack: usize = 0;
     for (tree_nodes, 0..) |*node, ni| {
         if (!node.isLeaf()) continue;
-        node.first_child_or_elem = @intCast(cursor_elem);
         const min_elem = node_min_idx.items[ni];
         const leaf_count: usize = node.element_count;
+        if (use_simd_leaf) {
+            const pack_cnt = bvh_simd.packsForLeaf(leaf_count);
+            node.first_child_or_elem = @intCast(cursor_pack);
+            if (mesh.element_type == .tri3) {
+                bvh_simd.packTri3Leaf(
+                    mesh.coordinates,
+                    elem_indices,
+                    frame_coord_base,
+                    min_elem,
+                    leaf_count,
+                    cursor_elem,
+                    leaf_tri3_packs[cursor_pack .. cursor_pack + pack_cnt],
+                );
+            } else {
+                bvh_simd.packQuad4Leaf(
+                    mesh.coordinates,
+                    elem_indices,
+                    frame_coord_base,
+                    min_elem,
+                    leaf_count,
+                    cursor_elem,
+                    leaf_quad4_packs[cursor_pack .. cursor_pack + pack_cnt],
+                );
+            }
+            cursor_pack += pack_cnt;
+        } else {
+            node.first_child_or_elem = @intCast(cursor_elem);
+        }
+
         for (0..leaf_count) |ll| {
             const orig_elem = elem_indices[min_elem + ll];
             const dst_coord = (cursor_elem + ll) * coords_per_elem;
             const src_coord = frame_coord_base + orig_elem * coords_per_elem;
-            @memcpy(
-                leaf_coords[dst_coord .. dst_coord + coords_per_elem],
-                mesh.coordinates[src_coord .. src_coord + coords_per_elem],
-            );
+            if (need_leaf_coords) {
+                @memcpy(
+                    leaf_coords[dst_coord .. dst_coord + coords_per_elem],
+                    mesh.coordinates[src_coord .. src_coord + coords_per_elem],
+                );
+            }
             @memcpy(
                 leaf_normals[dst_coord .. dst_coord + coords_per_elem],
                 mesh.normals[src_coord .. src_coord + coords_per_elem],
@@ -712,6 +785,8 @@ fn buildSingleBlasSerial(
         .leaf_coords = leaf_coords,
         .leaf_normals = leaf_normals,
         .leaf_attrs = leaf_attrs,
+        .leaf_tri3_packs = leaf_tri3_packs,
+        .leaf_quad4_packs = leaf_quad4_packs,
         .bounding_box = mesh_aabb,
         .element_type = mesh.element_type,
         .surface_type = mesh.surface_type,
@@ -727,6 +802,7 @@ fn buildSingleBlasSerial(
 
 fn buildSubtreeIntoSlice(
     root_task: BuildTask,
+    max_leaf_elems: usize,
     elem_centroids: []const [3]F,
     elem_aabbs: []const AABB,
     elem_indices: []usize,
@@ -761,7 +837,7 @@ fn buildSubtreeIntoSlice(
         const min_elem = task.min_element_idx;
         const count = task.element_count;
 
-        if (count <= types.max_elements_per_leaf or stack_len + 2 > stack.len) {
+        if (count <= max_leaf_elems or stack_len + 2 > stack.len) {
             out_nodes[node_idx].element_count = @intCast(count);
             out_nodes[node_idx].bounding_box = createNodeAABB(
                 elem_aabbs,
@@ -946,9 +1022,10 @@ fn buildSingleBlasParallel(
         .min_element_idx = 0,
     });
 
+    const max_leaf_elems = bvh_simd.leafMaxElements(mesh.element_type);
     while (frontier.items.len < target_subtrees) {
         var best_idx: ?usize = null;
-        var best_count: usize = types.max_elements_per_leaf;
+        var best_count: usize = max_leaf_elems;
         for (frontier.items, 0..) |item, ii| {
             if (item.element_count > best_count) {
                 best_count = item.element_count;
@@ -1030,6 +1107,7 @@ fn buildSingleBlasParallel(
     const SubtreeCtx = struct {
         frontier: []const BuildTask,
         sub_cap_offsets: []const usize,
+        max_leaf_elems: usize,
         elem_centroids: []const [3]F,
         elem_aabbs: []const AABB,
         elem_indices: []usize,
@@ -1052,6 +1130,7 @@ fn buildSingleBlasParallel(
                 const cap_len = task.element_count * 2;
                 ctx.sub_node_counts[ff] = buildSubtreeIntoSlice(
                     task,
+                    ctx.max_leaf_elems,
                     ctx.elem_centroids,
                     ctx.elem_aabbs,
                     ctx.elem_indices,
@@ -1066,6 +1145,7 @@ fn buildSingleBlasParallel(
         var sub_ctx = SubtreeCtx{
             .frontier = frontier.items,
             .sub_cap_offsets = sub_cap_offsets,
+            .max_leaf_elems = max_leaf_elems,
             .elem_centroids = elem_centroids,
             .elem_aabbs = elem_aabbs,
             .elem_indices = elem_indices,
@@ -1171,8 +1251,13 @@ fn buildSingleBlasParallel(
         .texture => nodes_per_elem * types.uv_coords_dim,
     };
 
-    const leaf_coords = try outer_alloc.alloc(F, elem_count * coords_per_elem);
-    errdefer outer_alloc.free(leaf_coords);
+    const use_simd_leaf = bvh_simd.usesSimdLeaf(mesh.element_type);
+    const need_leaf_coords = !use_simd_leaf or mesh.element_type != .tri3;
+    const leaf_coords: []F = if (need_leaf_coords)
+        try outer_alloc.alloc(F, elem_count * coords_per_elem)
+    else
+        &.{};
+    errdefer if (leaf_coords.len > 0) outer_alloc.free(leaf_coords);
 
     const leaf_normals = try outer_alloc.alloc(F, elem_count * coords_per_elem);
     errdefer outer_alloc.free(leaf_normals);
@@ -1180,28 +1265,56 @@ fn buildSingleBlasParallel(
     const leaf_attrs = try outer_alloc.alloc(F, elem_count * attrs_per_elem);
     errdefer outer_alloc.free(leaf_attrs);
 
+    const node_elem_base = try local_alloc.alloc(usize, total_nodes);
     var cursor_elem: usize = 0;
-    for (tree_nodes) |*node| {
+    var cursor_pack: usize = 0;
+    for (tree_nodes, 0..) |*node, ni| {
         if (!node.isLeaf()) {
+            node_elem_base[ni] = 0;
             continue;
         }
-        node.first_child_or_elem = @intCast(cursor_elem);
+        node_elem_base[ni] = cursor_elem;
+        if (use_simd_leaf) {
+            node.first_child_or_elem = @intCast(cursor_pack);
+            cursor_pack += bvh_simd.packsForLeaf(node.element_count);
+        } else {
+            node.first_child_or_elem = @intCast(cursor_elem);
+        }
         cursor_elem += node.element_count;
     }
+
+    const leaf_tri3_packs: []bvh_simd.Tri3LeafPack = if (use_simd_leaf and
+        mesh.element_type == .tri3)
+        try outer_alloc.alloc(bvh_simd.Tri3LeafPack, cursor_pack)
+    else
+        &.{};
+    errdefer if (leaf_tri3_packs.len > 0) outer_alloc.free(leaf_tri3_packs);
+
+    const leaf_quad4_packs: []bvh_simd.Quad4LeafPack = if (use_simd_leaf and
+        mesh.element_type == .quad4)
+        try outer_alloc.alloc(bvh_simd.Quad4LeafPack, cursor_pack)
+    else
+        &.{};
+    errdefer if (leaf_quad4_packs.len > 0) outer_alloc.free(leaf_quad4_packs);
 
     const frame_color_base = frame_idx * elem_count * types.node_coords_dim;
     const PackLeavesCtx = struct {
         tree_nodes: []const BlasNode,
         node_min_idx: []const usize,
+        node_elem_base: []const usize,
         elem_indices: []const usize,
         mesh: *const types.MeshDescriptor,
         frame_coord_base: usize,
         frame_color_base: usize,
         coords_per_elem: usize,
         attrs_per_elem: usize,
+        use_simd_leaf: bool,
+        need_leaf_coords: bool,
         leaf_coords: []F,
         leaf_normals: []F,
         leaf_attrs: []F,
+        leaf_tri3_packs: []bvh_simd.Tri3LeafPack,
+        leaf_quad4_packs: []bvh_simd.Quad4LeafPack,
     };
     const PackLeavesAdapter = struct {
         fn run(
@@ -1217,17 +1330,46 @@ fn buildSingleBlasParallel(
                 if (!node.isLeaf()) {
                     continue;
                 }
-                const dst_elem_base: usize = node.first_child_or_elem;
+                const dst_elem_base = ctx.node_elem_base[ni];
                 const min_elem = ctx.node_min_idx[ni];
                 const leaf_count: usize = node.element_count;
+
+                if (ctx.use_simd_leaf) {
+                    const pack_base: usize = node.first_child_or_elem;
+                    const pack_cnt = bvh_simd.packsForLeaf(leaf_count);
+                    if (ctx.mesh.element_type == .tri3) {
+                        bvh_simd.packTri3Leaf(
+                            ctx.mesh.coordinates,
+                            ctx.elem_indices,
+                            ctx.frame_coord_base,
+                            min_elem,
+                            leaf_count,
+                            dst_elem_base,
+                            ctx.leaf_tri3_packs[pack_base .. pack_base + pack_cnt],
+                        );
+                    } else {
+                        bvh_simd.packQuad4Leaf(
+                            ctx.mesh.coordinates,
+                            ctx.elem_indices,
+                            ctx.frame_coord_base,
+                            min_elem,
+                            leaf_count,
+                            dst_elem_base,
+                            ctx.leaf_quad4_packs[pack_base .. pack_base + pack_cnt],
+                        );
+                    }
+                }
+
                 for (0..leaf_count) |ll| {
                     const orig_elem = ctx.elem_indices[min_elem + ll];
                     const dst_coord = (dst_elem_base + ll) * ctx.coords_per_elem;
                     const src_coord = ctx.frame_coord_base + orig_elem * ctx.coords_per_elem;
-                    @memcpy(
-                        ctx.leaf_coords[dst_coord .. dst_coord + ctx.coords_per_elem],
-                        ctx.mesh.coordinates[src_coord .. src_coord + ctx.coords_per_elem],
-                    );
+                    if (ctx.need_leaf_coords) {
+                        @memcpy(
+                            ctx.leaf_coords[dst_coord .. dst_coord + ctx.coords_per_elem],
+                            ctx.mesh.coordinates[src_coord .. src_coord + ctx.coords_per_elem],
+                        );
+                    }
                     @memcpy(
                         ctx.leaf_normals[dst_coord .. dst_coord + ctx.coords_per_elem],
                         ctx.mesh.normals[src_coord .. src_coord + ctx.coords_per_elem],
@@ -1259,15 +1401,20 @@ fn buildSingleBlasParallel(
     var pack_ctx = PackLeavesCtx{
         .tree_nodes = tree_nodes,
         .node_min_idx = node_min_idx,
+        .node_elem_base = node_elem_base,
         .elem_indices = elem_indices,
         .mesh = mesh,
         .frame_coord_base = frame_coord_base,
         .frame_color_base = frame_color_base,
         .coords_per_elem = coords_per_elem,
         .attrs_per_elem = attrs_per_elem,
+        .use_simd_leaf = use_simd_leaf,
+        .need_leaf_coords = need_leaf_coords,
         .leaf_coords = leaf_coords,
         .leaf_normals = leaf_normals,
         .leaf_attrs = leaf_attrs,
+        .leaf_tri3_packs = leaf_tri3_packs,
+        .leaf_quad4_packs = leaf_quad4_packs,
     };
     parachunkexec.runStaticRange(
         chunk_exec,
@@ -1282,6 +1429,8 @@ fn buildSingleBlasParallel(
         .leaf_coords = leaf_coords,
         .leaf_normals = leaf_normals,
         .leaf_attrs = leaf_attrs,
+        .leaf_tri3_packs = leaf_tri3_packs,
+        .leaf_quad4_packs = leaf_quad4_packs,
         .bounding_box = mesh_aabb,
         .element_type = mesh.element_type,
         .surface_type = mesh.surface_type,

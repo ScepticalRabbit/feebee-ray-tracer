@@ -15,6 +15,8 @@ const ray_mod = @import("ray.zig");
 const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
+const bvh_simd = @import("bvh_simd.zig");
+const intersect_simd = @import("intersect_simd.zig");
 const shapefun = @import("shapefun.zig");
 const texsampler = @import("texsampler.zig");
 
@@ -42,6 +44,7 @@ pub const RaySlabData = struct {
 
 pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
     return struct {
+        pub const element_type: meshtypes.ElementType = elem_type;
         pub const nodes_num: usize = elem_type.nodesPerElem();
         pub const coords_per_elem: usize = nodes_num * types.node_coords_dim;
         pub const is_curved: bool = (elem_type == .tri6 or
@@ -755,20 +758,35 @@ noinline fn intersectBlasKernel(
                 continue;
             }
         } else {
-            const elem_offset: usize = node.first_child_or_elem;
-            const elem_count: usize = node.element_count;
-            for (0..elem_count) |ll| {
-                const elem_idx: usize = elem_offset + ll;
-                const base = elem_idx * GK.coords_per_elem;
-                const elem_coords = leaf_coords[base .. base + GK.coords_per_elem];
-                GK.intersectClosest(
-                    ray,
-                    proj_basis,
-                    mesh_blas,
-                    elem_idx,
-                    elem_coords,
-                    best_hit,
-                );
+            if (comptime (buildconfig.simd_leaf != .off and GK.element_type == .tri3)) {
+                const pack_offset: usize = node.first_child_or_elem;
+                const pack_count = bvh_simd.packsForLeaf(node.element_count);
+                const packs = mesh_blas.leaf_tri3_packs.ptr;
+                for (pack_offset..(pack_offset + pack_count)) |pp| {
+                    intersect_simd.intersectTri3Pack(
+                        ClosestHit,
+                        ray,
+                        mesh_blas,
+                        &packs[pp],
+                        best_hit,
+                    );
+                }
+            } else {
+                const elem_offset: usize = node.first_child_or_elem;
+                const elem_count: usize = node.element_count;
+                for (0..elem_count) |ll| {
+                    const elem_idx: usize = elem_offset + ll;
+                    const base = elem_idx * GK.coords_per_elem;
+                    const elem_coords = leaf_coords[base .. base + GK.coords_per_elem];
+                    GK.intersectClosest(
+                        ray,
+                        proj_basis,
+                        mesh_blas,
+                        elem_idx,
+                        elem_coords,
+                        best_hit,
+                    );
+                }
             }
         }
 

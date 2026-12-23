@@ -37,6 +37,46 @@ pub fn build(b: *std.Build) void {
             "precision",
             "Floating point precision: f64 or f32",
         ) orelse defaults.precision,
+        .simd = b.option(
+            buildoptions.SimdMode,
+            "simd",
+            "Master SIMD switch: on or off",
+        ) orelse defaults.simd,
+        .simd_vector_width = b.option(
+            u32,
+            "simd-vector-width",
+            "SIMD vector width S (0 uses precision default: 8 for f64, 16 for f32)",
+        ) orelse defaults.simd_vector_width,
+        .simd_leaf = b.option(
+            buildoptions.SimdLeafMode,
+            "simd-leaf",
+            "Leaf intersection SIMD: off, inner4, or inner8",
+        ) orelse defaults.simd_leaf,
+        .simd_bvh = b.option(
+            buildoptions.SimdBvhMode,
+            "simd-bvh",
+            "Wide BVH traversal SIMD: off, bvh4, or bvh8",
+        ) orelse defaults.simd_bvh,
+        .simd_newton = b.option(
+            buildoptions.SimdNewtonMode,
+            "simd-newton",
+            "Curved-element Newton SIMD: off, inner, outer, or hybrid",
+        ) orelse defaults.simd_newton,
+        .simd_packet = b.option(
+            buildoptions.SimdPacketMode,
+            "simd-packet",
+            "Ray-packet SIMD: off, sample_packet, tile_2x4, strip_1xs, or hybrid",
+        ) orelse defaults.simd_packet,
+        .simd_tex = b.option(
+            buildoptions.SimdTexMode,
+            "simd-tex",
+            "Texture sampler SIMD: off, inner, or outer",
+        ) orelse defaults.simd_tex,
+        .simd_bvh_build = b.option(
+            buildoptions.SimdBvhBuildMode,
+            "simd-bvh-build",
+            "BVH construction SIMD: off or on",
+        ) orelse defaults.simd_bvh_build,
     };
 
     const build_options_module = createBuildOptionsModule(b, options);
