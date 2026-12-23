@@ -19,7 +19,6 @@ pub const Precision = enum {
 
 pub const SimdMode = enum { off, on };
 pub const SimdLeafMode = enum { off, inner4, inner8 };
-pub const SimdBvhMode = enum { off, bvh4, bvh8 };
 pub const SimdNewtonMode = enum { off, inner, outer, hybrid };
 pub const SimdPacketMode = enum { off, sample_packet, tile_2x4, strip_1xs, hybrid };
 pub const SimdTexMode = enum { off, inner, outer };
@@ -30,7 +29,6 @@ pub const Options = struct {
     simd: SimdMode = .on,
     simd_vector_width: u32 = 0,
     simd_leaf: SimdLeafMode = .inner8,
-    simd_bvh: SimdBvhMode = .off,
     simd_newton: SimdNewtonMode = .off,
     simd_packet: SimdPacketMode = .off,
     simd_tex: SimdTexMode = .off,

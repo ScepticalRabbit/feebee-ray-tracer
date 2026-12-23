@@ -22,7 +22,6 @@ pub const Scalar = F;
 
 pub const SimdMode = buildoptions.SimdMode;
 pub const SimdLeafMode = buildoptions.SimdLeafMode;
-pub const SimdBvhMode = buildoptions.SimdBvhMode;
 pub const SimdNewtonMode = buildoptions.SimdNewtonMode;
 pub const SimdPacketMode = buildoptions.SimdPacketMode;
 pub const SimdTexMode = buildoptions.SimdTexMode;
@@ -34,11 +33,6 @@ pub const simd_leaf: SimdLeafMode = if (default_simd == .off)
     .off
 else
     @field(SimdLeafMode, @tagName(build_options.simd_leaf));
-
-pub const simd_bvh: SimdBvhMode = if (default_simd == .off)
-    .off
-else
-    @field(SimdBvhMode, @tagName(build_options.simd_bvh));
 
 pub const simd_newton: SimdNewtonMode = if (default_simd == .off)
     .off

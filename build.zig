@@ -52,11 +52,6 @@ pub fn build(b: *std.Build) void {
             "simd-leaf",
             "Leaf intersection SIMD: off, inner4, or inner8",
         ) orelse defaults.simd_leaf,
-        .simd_bvh = b.option(
-            buildoptions.SimdBvhMode,
-            "simd-bvh",
-            "Wide BVH traversal SIMD: off, bvh4, or bvh8",
-        ) orelse defaults.simd_bvh,
         .simd_newton = b.option(
             buildoptions.SimdNewtonMode,
             "simd-newton",

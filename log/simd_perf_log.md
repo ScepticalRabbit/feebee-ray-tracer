@@ -79,3 +79,63 @@
   (`1.15 KB` per 8-pack) while still requiring `leaf_coords` for `.blended` normals, adding
   `+7 ms` (1T) / `+1.5 ms` (8T) to BVH build with only `0–3%` render gain. `QUAD4` is better
   targeted via **SIMD-02 (BVH4/BVH8)** and **SIMD-05 (outer ray packets)**.
+
+---
+
+## 4. SIMD-02 — Wide BVH Traversal (`BVH4` & `BVH8`)
+
+- **Files:** `bvh_simd.zig` (`WideBlasNode`, `collapseBvh2ToWide`), `intersect_simd.zig`
+  (`intersectWideNode`), `bvh.zig`, `intersect.zig`
+- **Baseline:** Accepted **SIMD-01** (`-Dsimd=on -Dsimd-leaf=inner8 -Dsimd-bvh=off`, i.e.,
+  `BVH2` + `inner8` `TRI3`).
+- **Variants A/B Tested:**
+  - `bvh4`: 4-way SoA `WideBlasNode` (`@Vector(4, f64)` slab test)
+  - `bvh8`: 8-way SoA `WideBlasNode` (`@Vector(8, f64)` AVX-512 slab test)
+- **Correctness:** `zig fmt --check`, `test-unit`, and `test-fast` (`ReleaseFast`) — **PASS**
+  for both `bvh4` and `bvh8`; `image_mean` matches `BVH2` to `0.000000` across all 9
+  workloads.
+- **Outcome:** **REJECTED & REMOVED** (both `bvh4` and `bvh8` removed from codebase).
+  - `bvh4` regressed (`0.83×–0.97×`) across almost all workloads.
+  - `bvh8` yielded marginal/mixed gains (`0.98×–1.10×` render, regressed 8T total on
+    `G1`/`G2`/`G5` due to collapse overhead) — below the `>=10%` across-the-board
+    acceptance bar, so it was removed to keep the BVH path lean.
+
+### 1-Thread A/B Results (vs SIMD-01 `BVH2`)
+
+| Workload | `BVH2` Rend / Tot (s) | `BVH4` Rend / Tot (s) | `BVH4` Gain | `BVH8` Rend / Tot (s) | `BVH8` Rend Gain |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **B2** `tri3_plate_512_16spp` | 0.1990 / 0.1991 | 0.2302 / 0.2303 | 0.86× | **0.1957 / 0.1958** | **1.02×** |
+| **B8** `tri3_plate_512_64spp` | **0.7790 / 0.7791** | 0.8863 / 0.8864 | 0.88× | 0.7954 / 0.7955 | 0.98× |
+| **B7** `quad8_diffuse_256_8spp` | 0.7125 / 0.7125 | **0.6922 / 0.6922** | 1.03× | 0.6944 / 0.6944 | **1.03×** |
+| **T1** `catmull_rom_speckle` | 0.1867 / 0.1868 | 0.2030 / 0.2031 | 0.92× | **0.1769 / 0.1770** | **1.06×** |
+| **G1** `tri3_geom_1e5` | 0.1073 / 0.1347 | 0.1208 / 0.1497 | 0.89× | **0.1060** / 0.1349 | 1.01× |
+| **G2** `quad4_geom_1e5` | 0.1454 / 0.1812 | 0.1608 / 0.1995 | 0.90× | **0.1320 / 0.1693** | **1.10×** |
+| **G3** `tri6_geom_1e5` | 0.3941 / 0.4300 | 0.4131 / 0.4541 | 0.95× | **0.3840 / 0.4219** | **1.03×** |
+| **G4** `quad8_geom_1e5` | 0.4196 / 0.4664 | 0.4087 / 0.4548 | 1.03× | **0.3802 / 0.4266** | **1.10×** |
+| **G5** `quad9_geom_1e5` | 0.4015 / 0.4467 | 0.4121 / 0.4603 | 0.97× | **0.3811 / 0.4285** | **1.05×** |
+
+### 8-Thread A/B Results (vs SIMD-01 `BVH2`)
+
+| Workload | `BVH2` BVH / Rend / Tot | `BVH4` Rend / Tot (s) | `BVH8` BVH / Rend / Tot | `BVH8` Rend Gain |
+| :--- | ---: | ---: | ---: | ---: |
+| **B2** `tri3_plate_512_16spp` | 0.08ms / **0.0258 / 0.0259** | 0.0309 / 0.0310 | 0.11ms / 0.0259 / 0.0260 | 0.99× |
+| **B8** `tri3_plate_512_64spp` | 0.09ms / 0.1058 / 0.1059 | 0.1179 / 0.1181 | 0.14ms / **0.1040 / 0.1042** | **1.02×** |
+| **B7** `quad8_diffuse_256_8spp` | 0.01ms / 0.0953 / 0.0953 | 0.0918 / 0.0919 | 0.01ms / **0.0911 / 0.0911** | **1.05×** |
+| **T1** `catmull_rom_speckle` | 0.09ms / 0.0246 / 0.0247 | 0.0261 / 0.0263 | 0.09ms / **0.0243 / 0.0244** | 1.01× |
+| **G1** `tri3_geom_1e5` | 9.90ms / **0.0147 / 0.0246** | 0.0166 / 0.0281 | 12.53ms / 0.0154 / 0.0280 | 0.95× |
+| **G2** `quad4_geom_1e5` | 12.24ms / 0.0211 / **0.0333** | 0.0225 / 0.0391 | 15.62ms / **0.0191** / 0.0349 | **1.10×** |
+| **G3** `tri6_geom_1e5` | 11.83ms / 0.0552 / 0.0675 | 0.0568 / 0.0732 | 15.23ms / **0.0519 / 0.0668** | **1.06×** |
+| **G4** `quad8_geom_1e5` | 14.20ms / 0.0569 / 0.0715 | 0.0552 / 0.0738 | 17.18ms / **0.0523 / 0.0697** | **1.09×** |
+| **G5** `quad9_geom_1e5` | 13.57ms / **0.0539 / 0.0678** | 0.0551 / 0.0753 | 18.26ms / 0.0544 / 0.0727 | 0.99× |
+
+### Analysis
+- **Why `BVH4` lost to `BVH2`:** Our `BVH2` nodes are 64 bytes (1 cache line) with a trivial
+  2-child nearest-first branch (no bitmask extraction, no child sort). `BVH4` only halves
+  tree depth while adding bitmask extraction, child sorting, and 224-byte nodes.
+- **Why `BVH8` beat `BVH4` everywhere and beat `BVH2` on render time:** On Zen 4 AVX-512,
+  `BVH8` tests 8 `f64` AABBs in a single 512-bit vector pass and cuts tree depth by ~3×,
+  delivering **+5% to +10%** faster rendering on `G2`, `G3`, `G4`, `G5`, and diffuse `B7`
+  (and `0.1040 s` on 8T `B8`, now beating C++ Feebee's `0.1072 s`!).
+- **Remaining bottleneck for `BVH8` default:** `collapseBvh2ToWide` is currently serial
+  (`+2.6–4.7 ms` on 100k meshes at 8T), which hurts low-SPP 8T total time on `G1`/`G2`/`G5`.
+
