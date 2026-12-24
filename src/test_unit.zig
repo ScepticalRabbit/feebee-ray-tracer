@@ -836,3 +836,112 @@ test "ray_cast with rect subpixel grid produces deterministic hits" {
     try std.testing.expectApproxEqAbs(@as(F, 0.0), cast_1x1[0], 1.0e-6);
     try std.testing.expectApproxEqAbs(@as(F, 0.0), cast_2x2[0], 1.0e-6);
 }
+
+test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
+    const alloc = std.testing.allocator;
+    const grid_n: usize = 16;
+    const elem_count: usize = grid_n * grid_n * 2;
+    const coords = try alloc.alloc(F, elem_count * 9);
+    defer alloc.free(coords);
+    const normals = try alloc.alloc(F, elem_count * 9);
+    defer alloc.free(normals);
+    const colors = try alloc.alloc(F, elem_count * 3);
+    defer alloc.free(colors);
+
+    var ee: usize = 0;
+    for (0..grid_n) |yy| {
+        for (0..grid_n) |xx| {
+            const x0: F = @floatFromInt(xx);
+            const y0: F = @floatFromInt(yy);
+            const x1: F = x0 + 1.0;
+            const y1: F = y0 + 1.0;
+            const z0: F = @sin(x0 * 0.3) * @cos(y0 * 0.3);
+
+            // Triangle 1
+            const b1 = ee * 9;
+            coords[b1 + 0] = x0;
+            coords[b1 + 1] = y0;
+            coords[b1 + 2] = z0;
+            coords[b1 + 3] = x1;
+            coords[b1 + 4] = y0;
+            coords[b1 + 5] = z0;
+            coords[b1 + 6] = x1;
+            coords[b1 + 7] = y1;
+            coords[b1 + 8] = z0;
+            for (0..3) |kk| {
+                normals[b1 + kk * 3 + 0] = 0.0;
+                normals[b1 + kk * 3 + 1] = 0.0;
+                normals[b1 + kk * 3 + 2] = 1.0;
+            }
+            colors[ee * 3 + 0] = 0.5;
+            colors[ee * 3 + 1] = 0.5;
+            colors[ee * 3 + 2] = 0.5;
+            ee += 1;
+
+            // Triangle 2
+            const b2 = ee * 9;
+            coords[b2 + 0] = x0;
+            coords[b2 + 1] = y0;
+            coords[b2 + 2] = z0;
+            coords[b2 + 3] = x1;
+            coords[b2 + 4] = y1;
+            coords[b2 + 5] = z0;
+            coords[b2 + 6] = x0;
+            coords[b2 + 7] = y1;
+            coords[b2 + 8] = z0;
+            for (0..3) |kk| {
+                normals[b2 + kk * 3 + 0] = 0.0;
+                normals[b2 + kk * 3 + 1] = 0.0;
+                normals[b2 + kk * 3 + 2] = 1.0;
+            }
+            colors[ee * 3 + 0] = 0.5;
+            colors[ee * 3 + 1] = 0.5;
+            colors[ee * 3 + 2] = 0.5;
+            ee += 1;
+        }
+    }
+
+    const mesh = feebee.MeshDescriptor{
+        .element_count = elem_count,
+        .element_type = .tri3,
+        .surface_type = .solid_color,
+        .material = .unlit,
+        .object_type = .shell,
+        .coordinates = coords,
+        .normals = normals,
+        .colors = colors,
+    };
+
+    var local_arena = std.heap.ArenaAllocator.init(alloc);
+    defer local_arena.deinit();
+
+    var tc_blas = try feebee.tinycurvebvh.buildSingleBlas(
+        alloc,
+        local_arena.allocator(),
+        null,
+        std.math.maxInt(usize),
+        &mesh,
+        0,
+        0,
+        .{},
+    );
+    defer tc_blas.deinit(alloc);
+
+    var tb_blas = try feebee.tinybvh.buildSingleBlas(alloc, &mesh, 0, 0, false);
+    defer tb_blas.deinit(alloc);
+
+    // Count total MBVH<4> nodes (interior + leaves) in tinycurvebvh.
+    var tc_leaf_count: usize = 0;
+    for (tc_blas.bvh4_nodes) |node| {
+        for (0..4) |lane| {
+            const ch = node.child[lane];
+            if (ch != feebee.tinycurvebvh.invalid_child and
+                (ch & feebee.tinycurvebvh.leaf_bit) != 0)
+            {
+                tc_leaf_count += 1;
+            }
+        }
+    }
+    const tc_total_nodes = tc_blas.bvh4_nodes.len + tc_leaf_count;
+    try std.testing.expectEqual(tb_blas.node_count, tc_total_nodes);
+}
