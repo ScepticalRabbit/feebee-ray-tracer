@@ -802,7 +802,7 @@ fn initElementRange(
     };
 }
 
-fn buildSingleBlas(
+pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
     chunk_exec: ?*parachunkexec.ParaChunkExecutor,
@@ -1731,7 +1731,7 @@ fn buildSingleBlasParallel(
     };
 }
 
-fn buildTlasNodes(
+pub fn buildTlasNodes(
     local_alloc: std.mem.Allocator,
     centroids: []const [3]F,
     aabbs: []const AABB,

@@ -187,7 +187,7 @@ fn tri3GeometricNormal(coords: []const F, elem_idx: usize) Vec3F {
     return ray_mod.vec3Cross(p1.sub(p0), p2.sub(p0));
 }
 
-fn buildSingleBlas(
+pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,

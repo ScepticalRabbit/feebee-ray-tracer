@@ -621,7 +621,7 @@ test "tinybvh C backend matches classic BVH on tri3 scene" {
         0.0, 0.0, 1.0,
     };
     const colors = [_]F{ 0.25, 0.5, 0.75 };
-    const meshes = [_]feebee.MeshDescriptor{.{
+    var meshes = [_]feebee.MeshDescriptor{.{
         .element_count = 1,
         .element_type = .tri3,
         .surface_type = .solid_color,
@@ -630,6 +630,7 @@ test "tinybvh C backend matches classic BVH on tri3 scene" {
         .coordinates = &coords,
         .normals = &normals,
         .colors = &colors,
+        .bvh = .classic,
     }};
     const cameras = [_]feebee.CameraDescriptor{.{
         .center = lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -650,21 +651,124 @@ test "tinybvh C backend matches classic BVH on tri3 scene" {
     const tinybvh_px = try alloc.alloc(F, img_len);
     defer alloc.free(tinybvh_px);
 
-    var cfg = feebee.RenderConfig{
+    const cfg = feebee.RenderConfig{
         .image_height = 16,
         .image_width = 16,
         .samples = 1,
         .min_samples = 1,
         .max_depth = 1,
         .parallel = .serial,
-        .bvh = .{ .backend = .classic },
     };
     try feebee.renderScene(alloc, io, &scene, &cfg, null, classic_px);
 
-    cfg.bvh.backend = .tinybvh;
+    meshes[0].bvh = .tinybvh;
     try feebee.renderScene(alloc, io, &scene, &cfg, null, tinybvh_px);
 
     try std.testing.expectEqualSlices(F, classic_px, tinybvh_px);
+}
+
+test "resolveMeshBvh defaults and linear bezier rejection" {
+    const lin_auto = try feebee.resolveMeshBvh(.auto, false);
+    try std.testing.expectEqual(feebee.ResolvedMeshBvh.tinycurve, lin_auto);
+
+    const cur_auto = try feebee.resolveMeshBvh(.auto, true);
+    try std.testing.expectEqual(
+        feebee.ResolvedMeshBvh{ .tinycurve_bezier = .{ .subdivs = 1 } },
+        cur_auto,
+    );
+
+    try std.testing.expectError(
+        error.InvalidBvhForElementType,
+        feebee.resolveMeshBvh(.{ .tinycurve_bezier = .{ .subdivs = 1 } }, false),
+    );
+}
+
+test "per-mesh heterogeneous BVH scene matches classic render" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const coords_a = [_]F{
+        -1.0, -1.0, 0.0,
+        0.0,  -1.0, 0.0,
+        -0.5, 1.0,  0.0,
+    };
+    const coords_b = [_]F{
+        0.0, -1.0, 0.0,
+        1.0, -1.0, 0.0,
+        0.5, 1.0,  0.0,
+    };
+    const normals = [_]F{
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+    };
+    const colors_a = [_]F{ 0.8, 0.2, 0.2 };
+    const colors_b = [_]F{ 0.2, 0.8, 0.2 };
+
+    var meshes = [_]feebee.MeshDescriptor{
+        .{
+            .element_count = 1,
+            .element_type = .tri3,
+            .surface_type = .solid_color,
+            .material = .unlit,
+            .object_type = .shell,
+            .coordinates = &coords_a,
+            .normals = &normals,
+            .colors = &colors_a,
+            .bvh = .classic,
+        },
+        .{
+            .element_count = 1,
+            .element_type = .tri3,
+            .surface_type = .solid_color,
+            .material = .unlit,
+            .object_type = .shell,
+            .coordinates = &coords_b,
+            .normals = &normals,
+            .colors = &colors_b,
+            .bvh = .classic,
+        },
+    };
+    const cameras = [_]feebee.CameraDescriptor{.{
+        .center = lagomath.initVec3(F, 0.0, 0.0, 4.0),
+        .pixel_00_center = lagomath.initVec3(F, -0.95, 0.95, 0.0),
+        .pixel_spacing_x = lagomath.initVec3(F, 1.9 / 15.0, 0.0, 0.0),
+        .pixel_spacing_y = lagomath.initVec3(F, 0.0, -1.9 / 15.0, 0.0),
+    }};
+    const scene = feebee.SceneDescriptor{
+        .meshes = &meshes,
+        .cameras = &cameras,
+        .frame_count = 1,
+        .refractive_index = 1.0,
+    };
+    const cfg = feebee.RenderConfig{
+        .image_height = 16,
+        .image_width = 16,
+        .samples = 1,
+        .min_samples = 1,
+        .max_depth = 1,
+        .parallel = .serial,
+    };
+
+    const img_len: usize = 16 * 16 * 3;
+    const ref_px = try alloc.alloc(F, img_len);
+    defer alloc.free(ref_px);
+    const mixed_px = try alloc.alloc(F, img_len);
+    defer alloc.free(mixed_px);
+
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, ref_px);
+
+    meshes[0].bvh = .tinybvh;
+    meshes[1].bvh = .auto;
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, mixed_px);
+
+    try std.testing.expectEqualSlices(F, ref_px, mixed_px);
+
+    meshes[0].bvh = .{ .tinycurve_bezier = .{ .subdivs = 1 } };
+    try std.testing.expectError(
+        error.InvalidBvhForElementType,
+        feebee.renderScene(alloc, io, &scene, &cfg, null, mixed_px),
+    );
 }
 
 test "ray_cast with rect subpixel grid produces deterministic hits" {

@@ -26,6 +26,10 @@ pub const ElementType = enum(u8) {
         return @backingInt(self);
     }
 
+    pub fn isCurved(self: ElementType) bool {
+        return self == .tri6 or self == .quad8 or self == .quad9;
+    }
+
     pub fn fromNodesPerElem(nodes_per_elem: usize) !ElementType {
         return switch (nodes_per_elem) {
             3 => .tri3,

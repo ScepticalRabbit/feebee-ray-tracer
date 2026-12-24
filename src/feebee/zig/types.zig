@@ -60,22 +60,54 @@ pub const SampleMode = enum(u8) {
     rect = 1,
 };
 
-pub const BvhBackend = enum(u8) {
-    classic = 0,
-    tinycurve = 1,
-    tinybvh = 2,
-};
-
 pub const HighOrdAabbStrat = enum(u8) {
     expand = 0,
     bezier = 1,
 };
 
 pub const BvhConfig = struct {
-    backend: BvhBackend = .classic,
     highord_aabb_strat: HighOrdAabbStrat = .expand,
     bezier_subdivs: u8 = 0,
 };
+
+pub const BezierConfig = struct {
+    subdivs: u8 = 1,
+};
+
+pub const MeshBvh = union(enum) {
+    /// Default: `tinycurve` for tri3/quad4, `tinycurve_bezier` (subdivs = 1) for higher-order.
+    auto,
+    classic,
+    tinycurve,
+    tinycurve_bezier: BezierConfig,
+    tinybvh,
+};
+
+pub const ResolvedMeshBvh = union(enum) {
+    classic,
+    tinycurve,
+    tinycurve_bezier: BezierConfig,
+    tinybvh,
+};
+
+pub fn resolveMeshBvh(
+    mesh_bvh: MeshBvh,
+    is_curved: bool,
+) error{InvalidBvhForElementType}!ResolvedMeshBvh {
+    return switch (mesh_bvh) {
+        .auto => if (is_curved)
+            .{ .tinycurve_bezier = .{ .subdivs = 1 } }
+        else
+            .tinycurve,
+        .classic => .classic,
+        .tinycurve => .tinycurve,
+        .tinycurve_bezier => |cfg| if (is_curved)
+            .{ .tinycurve_bezier = cfg }
+        else
+            error.InvalidBvhForElementType,
+        .tinybvh => .tinybvh,
+    };
+}
 
 pub const TextureSampler = enum(u8) {
     nearest = 0,
@@ -112,6 +144,7 @@ pub const MeshDescriptor = struct {
     uvs: []const F = &.{},
     /// Texture only: `[texture_height, texture_width]`.
     texture: Texture = .{},
+    bvh: MeshBvh = .auto,
 };
 
 pub const CameraDescriptor = struct {
@@ -203,7 +236,6 @@ pub const RenderConfig = struct {
     sample_mode: SampleMode = .sobol,
     subpx_n: u8 = 1,
     parallel: ParallelConfig = .auto,
-    bvh: BvhConfig = .{},
 };
 
 pub const FileOutputConfig = struct {

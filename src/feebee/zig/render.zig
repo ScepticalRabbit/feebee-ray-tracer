@@ -13,9 +13,7 @@ const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
 const sobol = @import("sobol.zig");
 const types = @import("types.zig");
-const bvh = @import("bvh.zig");
-const tinycurvebvh = @import("tinycurvebvh.zig");
-const tinybvh = @import("tinybvh.zig");
+const accel = @import("accel.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
 const imageio = @import("imageio.zig");
@@ -60,6 +58,13 @@ pub fn validateSceneAndConfig(
     for (scene.meshes) |mesh| {
         if (mesh.element_count == 0) {
             return error.InvalidMesh;
+        }
+        const resolved_bvh = try types.resolveMeshBvh(
+            mesh.bvh,
+            mesh.element_type.isCurved(),
+        );
+        if (resolved_bvh == .tinybvh and mesh.element_type != .tri3) {
+            return error.TinyBvhOnlySupportsTri3;
         }
         const nodes = mesh.element_type.nodesPerElem();
         const req_coords = scene.frame_count * mesh.element_count * nodes * 3;
@@ -146,77 +151,26 @@ pub fn renderScene(
             exec
         else
             null;
-        switch (config.bvh.backend) {
-            .classic => {
-                var tlas = try bvh.buildAccelerationStructuresWithExecutor(
-                    outer_alloc,
-                    exec_ptr,
-                    scene,
-                    ff,
-                    config.bvh,
-                );
-                defer tlas.deinit(outer_alloc);
-                try renderFrameCameras(
-                    io,
-                    &chunk_exec,
-                    scene,
-                    &tlas,
-                    config,
-                    file_output,
-                    out_pixels,
-                    scratch_img,
-                    image_size,
-                    channels,
-                    ff,
-                );
-            },
-            .tinycurve => {
-                var tlas = try tinycurvebvh.buildAccelerationStructuresWithExecutor(
-                    outer_alloc,
-                    exec_ptr,
-                    scene,
-                    ff,
-                    config.bvh,
-                );
-                defer tlas.deinit(outer_alloc);
-                try renderFrameCameras(
-                    io,
-                    &chunk_exec,
-                    scene,
-                    &tlas,
-                    config,
-                    file_output,
-                    out_pixels,
-                    scratch_img,
-                    image_size,
-                    channels,
-                    ff,
-                );
-            },
-            .tinybvh => {
-                var tlas = try tinybvh.buildAccelerationStructuresWithExecutor(
-                    outer_alloc,
-                    exec_ptr,
-                    scene,
-                    ff,
-                    config.bvh,
-                );
-                defer tlas.deinit(outer_alloc);
-                try renderFrameCameras(
-                    io,
-                    &chunk_exec,
-                    scene,
-                    &tlas,
-                    config,
-                    file_output,
-                    out_pixels,
-                    scratch_img,
-                    image_size,
-                    channels,
-                    ff,
-                );
-            },
-        }
+        var tlas = try accel.buildAccelerationStructuresWithExecutor(
+            outer_alloc,
+            exec_ptr,
+            scene,
+            ff,
+        );
+        defer tlas.deinit(outer_alloc);
+        try renderFrameCameras(
+            io,
+            &chunk_exec,
+            scene,
+            &tlas,
+            config,
+            file_output,
+            out_pixels,
+            scratch_img,
+            image_size,
+            channels,
+            ff,
+        );
     }
 }
 

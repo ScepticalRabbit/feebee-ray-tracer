@@ -17,6 +17,7 @@ const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
 const tinybvh = @import("tinybvh.zig");
+const accel = @import("accel.zig");
 const bvh_simd = @import("bvh_simd.zig");
 const intersect_simd = @import("intersect_simd.zig");
 const shapefun = @import("shapefun.zig");
@@ -656,6 +657,38 @@ noinline fn finalizeClosestHit(
     hit_out: *types.HitRecord,
 ) bool {
     const win_blas = best_hit.mesh_blas orelse return false;
+    if (comptime @TypeOf(win_blas.*) == accel.Blas) {
+        switch (win_blas.*) {
+            inline else => |*sub_blas| {
+                return finalizeClosestHitConcrete(
+                    ray,
+                    sub_blas,
+                    best_hit,
+                    shading,
+                    sampler_type,
+                    hit_out,
+                );
+            },
+        }
+    }
+    return finalizeClosestHitConcrete(
+        ray,
+        win_blas,
+        best_hit,
+        shading,
+        sampler_type,
+        hit_out,
+    );
+}
+
+fn finalizeClosestHitConcrete(
+    ray: ray_mod.Ray,
+    win_blas: anytype,
+    best_hit: anytype,
+    shading: types.ShadingType,
+    sampler_type: types.TextureSampler,
+    hit_out: *types.HitRecord,
+) bool {
     hit_out.t = best_hit.t;
     hit_out.elem_interp_coords = best_hit.interp_coords;
     hit_out.point_intersection = ray_mod.rayAtT(best_hit.t, ray);
@@ -688,6 +721,25 @@ pub fn intersectBlas(
     slab: RaySlabData,
     best_hit: *ClosestHit(BlasT),
 ) void {
+    if (comptime BlasT == accel.Blas) {
+        switch (mesh_blas.*) {
+            inline else => |*sub_blas| {
+                const SubT = @TypeOf(sub_blas.*);
+                var sub_hit = ClosestHit(SubT){ .t = best_hit.t };
+                intersectBlas(SubT, ray, sub_blas, slab, &sub_hit);
+                if (sub_hit.mesh_blas != null) {
+                    best_hit.* = .{
+                        .t = sub_hit.t,
+                        .interp_coords = sub_hit.interp_coords,
+                        .geometric_normal = sub_hit.geometric_normal,
+                        .mesh_blas = mesh_blas,
+                        .elem_idx = sub_hit.elem_idx,
+                    };
+                }
+            },
+        }
+        return;
+    }
     if (comptime BlasT == tinybvh.Blas) {
         tinybvh.intersectBlasClosest(ClosestHit(BlasT), ray, mesh_blas, best_hit);
         return;

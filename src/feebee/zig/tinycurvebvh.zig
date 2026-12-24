@@ -1469,7 +1469,7 @@ fn collapseToBvh4(
     return false;
 }
 
-fn buildSingleBlas(
+pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
     chunk_exec: ?*parachunkexec.ParaChunkExecutor,
