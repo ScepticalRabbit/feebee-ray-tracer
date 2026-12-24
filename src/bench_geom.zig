@@ -38,6 +38,10 @@ const BenchArgs = struct {
     json_out: bool = false,
     crossover: bool = false,
     elem_filter: ?[]const u8 = null,
+    save_dir: ?[]const u8 = null,
+    ray_mode: feebee.RayMode = .ray_trace,
+    sample_mode: feebee.SampleMode = .sobol,
+    subpx_n: u8 = 1,
     bvh_cfg: feebee.BvhConfig = .{},
 };
 
@@ -98,6 +102,8 @@ fn parseBenchArgs(
                 out.bvh_cfg.backend = .classic;
             } else if (std.mem.eql(u8, val, "tinycurve")) {
                 out.bvh_cfg.backend = .tinycurve;
+            } else if (std.mem.eql(u8, val, "tinybvh")) {
+                out.bvh_cfg.backend = .tinybvh;
             } else {
                 return error.InvalidBvhBackend;
             }
@@ -113,6 +119,29 @@ fn parseBenchArgs(
         } else if (std.mem.eql(u8, arg, "--bezier-subdivs")) {
             const val = iter.next() orelse return error.MissingArgValue;
             out.bvh_cfg.bezier_subdivs = try std.fmt.parseInt(u8, val, 10);
+        } else if (std.mem.eql(u8, arg, "--save-dir")) {
+            out.save_dir = iter.next() orelse return error.MissingArgValue;
+        } else if (std.mem.eql(u8, arg, "--ray-mode")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            if (std.mem.eql(u8, val, "ray_trace")) {
+                out.ray_mode = .ray_trace;
+            } else if (std.mem.eql(u8, val, "ray_cast")) {
+                out.ray_mode = .ray_cast;
+            } else {
+                return error.InvalidRayMode;
+            }
+        } else if (std.mem.eql(u8, arg, "--sample-mode")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            if (std.mem.eql(u8, val, "sobol")) {
+                out.sample_mode = .sobol;
+            } else if (std.mem.eql(u8, val, "rect")) {
+                out.sample_mode = .rect;
+            } else {
+                return error.InvalidSampleMode;
+            }
+        } else if (std.mem.eql(u8, arg, "--subpx")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            out.subpx_n = try std.fmt.parseInt(u8, val, 10);
         }
     }
     return out;
@@ -137,6 +166,18 @@ fn buildPlateCamera(width: usize, height: usize) feebee.CameraDescriptor {
         .defocus_disc_x = Vec3F.initZeros(),
         .defocus_disc_y = Vec3F.initZeros(),
     };
+}
+
+fn buildSphereCamera(width: usize, height: usize) !feebee.CameraDescriptor {
+    return feebee.CameraDescriptor.fromView(
+        width,
+        height,
+        feebee.lagomath.initVec3(F, 0.0, 0.0, 0.0),
+        feebee.lagomath.initVec3(F, 0.0, 0.0, 5.0),
+        30.0,
+        0.0,
+        0.0,
+    );
 }
 
 fn runGeomCase(
@@ -179,6 +220,7 @@ fn runGeomCase(
     const flat_colors = try outer_alloc.alloc(F, elem_count * 3);
     defer outer_alloc.free(flat_colors);
 
+    const is_sphere = std.mem.startsWith(u8, bench_args.suffix, "sphere");
     for (0..elem_count) |ee| {
         const elem_nodes = sim.connect.getElem(ee);
         var cx: F = 0.0;
@@ -200,9 +242,15 @@ fn runGeomCase(
         }
         const inv_n: F = 1.0 / @as(F, @floatFromInt(nodes_per_elem));
         const col_base = ee * 3;
-        flat_colors[col_base + 0] = (cx * inv_n) / plate_width;
-        flat_colors[col_base + 1] = (cy * inv_n) / plate_height;
-        flat_colors[col_base + 2] = 0.5;
+        if (is_sphere) {
+            flat_colors[col_base + 0] = 0.5;
+            flat_colors[col_base + 1] = 0.5;
+            flat_colors[col_base + 2] = 0.5;
+        } else {
+            flat_colors[col_base + 0] = (cx * inv_n) / plate_width;
+            flat_colors[col_base + 1] = (cy * inv_n) / plate_height;
+            flat_colors[col_base + 2] = 0.5;
+        }
     }
 
     const meshes = [_]feebee.MeshDescriptor{.{
@@ -216,7 +264,10 @@ fn runGeomCase(
         .object_type = .shell,
     }};
     const cameras = [_]feebee.CameraDescriptor{
-        buildPlateCamera(bench_args.width, bench_args.height),
+        if (is_sphere)
+            try buildSphereCamera(bench_args.width, bench_args.height)
+        else
+            buildPlateCamera(bench_args.width, bench_args.height),
     };
     const scene = feebee.SceneDescriptor{
         .meshes = &meshes,
@@ -233,6 +284,10 @@ fn runGeomCase(
         .max_depth = 1,
         .shading = .flat,
         .grayscale = true,
+        .ray_mode = bench_args.ray_mode,
+        .sample_mode = bench_args.sample_mode,
+        .subpx_n = bench_args.subpx_n,
+        .bvh = bench_args.bvh_cfg,
     };
 
     const img_size = bench_args.width * bench_args.height;
@@ -291,6 +346,34 @@ fn runGeomCase(
             },
             .tinycurve => {
                 var tlas = try feebee.tinycurvebvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                defer tlas.deinit(outer_alloc);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+            },
+            .tinybvh => {
+                var tlas = try feebee.tinybvh.buildAccelerationStructuresWithExecutor(
                     outer_alloc,
                     exec_ptr,
                     &scene,
@@ -404,6 +487,42 @@ fn runGeomCase(
                 bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
                 rend_sec = durationSeconds(t_rend_0, t_rend_1);
             },
+            .tinybvh => {
+                const t_bvh_0 = Timestamp.now(io, .awake);
+                var tlas = try feebee.tinybvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                const t_bvh_1 = Timestamp.now(io, .awake);
+                defer tlas.deinit(outer_alloc);
+                bvh_nodes = tlas.blases[0].node_count;
+
+                const t_rend_0 = Timestamp.now(io, .awake);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+                const t_rend_1 = Timestamp.now(io, .awake);
+                bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
+                rend_sec = durationSeconds(t_rend_0, t_rend_1);
+            },
         }
         bvh_times[rr] = bvh_sec;
         rend_times[rr] = rend_sec;
@@ -416,6 +535,30 @@ fn runGeomCase(
     }
     const mean_px = sum_px / @as(f64, @floatFromInt(pixels.len));
 
+    if (bench_args.save_dir) |save_dir_path| {
+        try std.Io.Dir.cwd().createDirPath(io, save_dir_path);
+        var out_dir = try std.Io.Dir.cwd().openDir(io, save_dir_path, .{});
+        defer out_dir.close(io);
+        var name_buf: [128]u8 = undefined;
+        const base_name = try std.fmt.bufPrint(
+            &name_buf,
+            "{s}_{s}",
+            .{ spec.name, bench_args.suffix },
+        );
+        try feebee.imageio.saveFeebeeImage(
+            io,
+            out_dir,
+            base_name,
+            pixels,
+            bench_args.height,
+            bench_args.width,
+            1,
+            .bmp_8bit,
+            .bit_8,
+            .mono,
+        );
+    }
+
     const med_bvh_s = medianF64(bvh_times);
     const med_bvh_ms = med_bvh_s * 1000.0;
     const med_rend = medianF64(rend_times);
@@ -424,8 +567,12 @@ fn runGeomCase(
     const med_total = medianF64(total_times);
     const min_total = total_times[0];
     const max_total = total_times[bench_args.repeats - 1];
+    const rays_per_px: usize = if (bench_args.sample_mode == .rect) blk: {
+        const sn: usize = @max(@as(usize, bench_args.subpx_n), 1);
+        break :blk sn * sn;
+    } else bench_args.samples;
     const total_rays: f64 = @floatFromInt(
-        bench_args.width * bench_args.height * bench_args.samples,
+        bench_args.width * bench_args.height * rays_per_px,
     );
     const m_rays_per_sec = (total_rays / med_rend) / 1.0e6;
 

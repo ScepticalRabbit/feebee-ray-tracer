@@ -605,3 +605,130 @@ test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
         }
     }
 }
+
+test "tinybvh C backend matches classic BVH on tri3 scene" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const coords = [_]F{
+        -1.0, -1.0, 0.0,
+        1.0,  -1.0, 0.0,
+        0.0,  1.0,  0.0,
+    };
+    const normals = [_]F{
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+    };
+    const colors = [_]F{ 0.25, 0.5, 0.75 };
+    const meshes = [_]feebee.MeshDescriptor{.{
+        .element_count = 1,
+        .element_type = .tri3,
+        .surface_type = .solid_color,
+        .material = .unlit,
+        .object_type = .shell,
+        .coordinates = &coords,
+        .normals = &normals,
+        .colors = &colors,
+    }};
+    const cameras = [_]feebee.CameraDescriptor{.{
+        .center = lagomath.initVec3(F, 0.0, 0.0, 4.0),
+        .pixel_00_center = lagomath.initVec3(F, -0.95, 0.95, 0.0),
+        .pixel_spacing_x = lagomath.initVec3(F, 1.9 / 15.0, 0.0, 0.0),
+        .pixel_spacing_y = lagomath.initVec3(F, 0.0, -1.9 / 15.0, 0.0),
+    }};
+    const scene = feebee.SceneDescriptor{
+        .meshes = &meshes,
+        .cameras = &cameras,
+        .frame_count = 1,
+        .refractive_index = 1.0,
+    };
+
+    const img_len: usize = 16 * 16 * 3;
+    const classic_px = try alloc.alloc(F, img_len);
+    defer alloc.free(classic_px);
+    const tinybvh_px = try alloc.alloc(F, img_len);
+    defer alloc.free(tinybvh_px);
+
+    var cfg = feebee.RenderConfig{
+        .image_height = 16,
+        .image_width = 16,
+        .samples = 1,
+        .min_samples = 1,
+        .max_depth = 1,
+        .parallel = .serial,
+        .bvh = .{ .backend = .classic },
+    };
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, classic_px);
+
+    cfg.bvh.backend = .tinybvh;
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, tinybvh_px);
+
+    try std.testing.expectEqualSlices(F, classic_px, tinybvh_px);
+}
+
+test "ray_cast with rect subpixel grid produces deterministic hits" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const coords = [_]F{
+        -1.0, -1.0, 0.0,
+        1.0,  -1.0, 0.0,
+        0.0,  1.0,  0.0,
+    };
+    const normals = [_]F{
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+        0.0, 0.0, 1.0,
+    };
+    const colors = [_]F{ 0.5, 0.5, 0.5 };
+    const meshes = [_]feebee.MeshDescriptor{.{
+        .element_count = 1,
+        .element_type = .tri3,
+        .surface_type = .solid_color,
+        .material = .unlit,
+        .object_type = .shell,
+        .coordinates = &coords,
+        .normals = &normals,
+        .colors = &colors,
+    }};
+    const cameras = [_]feebee.CameraDescriptor{.{
+        .center = lagomath.initVec3(F, 0.0, 0.0, 4.0),
+        .pixel_00_center = lagomath.initVec3(F, -0.95, 0.95, 0.0),
+        .pixel_spacing_x = lagomath.initVec3(F, 1.9 / 15.0, 0.0, 0.0),
+        .pixel_spacing_y = lagomath.initVec3(F, 0.0, -1.9 / 15.0, 0.0),
+    }};
+    const scene = feebee.SceneDescriptor{
+        .meshes = &meshes,
+        .cameras = &cameras,
+        .frame_count = 1,
+        .refractive_index = 1.0,
+    };
+
+    const img_len: usize = 16 * 16;
+    const cast_1x1 = try alloc.alloc(F, img_len);
+    defer alloc.free(cast_1x1);
+    const cast_2x2 = try alloc.alloc(F, img_len);
+    defer alloc.free(cast_2x2);
+
+    var cfg = feebee.RenderConfig{
+        .image_height = 16,
+        .image_width = 16,
+        .grayscale = true,
+        .ray_mode = .ray_cast,
+        .sample_mode = .rect,
+        .subpx_n = 1,
+        .parallel = .serial,
+    };
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, cast_1x1);
+
+    cfg.subpx_n = 2;
+    try feebee.renderScene(alloc, io, &scene, &cfg, null, cast_2x2);
+
+    // Center pixel (8, 8) must hit the triangle in both 1x1 and 2x2.
+    try std.testing.expectApproxEqAbs(@as(F, 0.5), cast_1x1[8 * 16 + 8], 1.0e-6);
+    try std.testing.expectApproxEqAbs(@as(F, 0.5), cast_2x2[8 * 16 + 8], 1.0e-6);
+    // Corner pixel (0, 0) must miss (background = 0.0).
+    try std.testing.expectApproxEqAbs(@as(F, 0.0), cast_1x1[0], 1.0e-6);
+    try std.testing.expectApproxEqAbs(@as(F, 0.0), cast_2x2[0], 1.0e-6);
+}

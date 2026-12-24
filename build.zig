@@ -78,6 +78,31 @@ pub fn build(b: *std.Build) void {
     const luca_module = lucaModule(b, target, optimize, options);
     const lagomath_module = luca_module.import_table.get("lagomath").?;
 
+    const tinybvh_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libcpp = true,
+    });
+    tinybvh_mod.addIncludePath(b.path("vendor/tinybvh"));
+    const cpp_flags: []const []const u8 = if (target.result.cpu.arch == .x86_64)
+        &.{ "-std=c++17", "-mavx2", "-mfma" }
+    else
+        &.{"-std=c++17"};
+    tinybvh_mod.addCSourceFile(.{
+        .file = b.path("vendor/tinybvh/tiny_bvh_c.cpp"),
+        .flags = cpp_flags,
+    });
+    const tinybvh_lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "tinybvh_c",
+        .root_module = tinybvh_mod,
+    });
+    const tinybvh_c_hdr = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/tinybvh/tiny_bvh_c.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     const feebee_module = b.addModule("feebee", .{
         .root_source_file = b.path("src/feebee/zig/feebee.zig"),
         .target = target,
@@ -86,8 +111,10 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = build_options_module },
             .{ .name = "luca", .module = luca_module },
             .{ .name = "lagomath", .module = lagomath_module },
+            .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
         },
     });
+    feebee_module.linkLibrary(tinybvh_lib);
 
     const tests = [_]TestEntry{
         .{

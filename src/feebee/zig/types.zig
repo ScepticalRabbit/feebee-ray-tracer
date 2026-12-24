@@ -50,9 +50,20 @@ pub const ShadingType = enum(u8) {
     angle_averaged = 2,
 };
 
+pub const RayMode = enum(u8) {
+    ray_trace = 0,
+    ray_cast = 1,
+};
+
+pub const SampleMode = enum(u8) {
+    sobol = 0,
+    rect = 1,
+};
+
 pub const BvhBackend = enum(u8) {
     classic = 0,
     tinycurve = 1,
+    tinybvh = 2,
 };
 
 pub const HighOrdAabbStrat = enum(u8) {
@@ -188,6 +199,9 @@ pub const RenderConfig = struct {
     min_refractive_depth: u32 = 4,
     background_color: Vec3F = Vec3F.initZeros(),
     grayscale: bool = false,
+    ray_mode: RayMode = .ray_trace,
+    sample_mode: SampleMode = .sobol,
+    subpx_n: u8 = 1,
     parallel: ParallelConfig = .auto,
     bvh: BvhConfig = .{},
 };

@@ -9,6 +9,11 @@ cd -- "$root"
 
 ./zigdev.sh install-bench-geom -Doptimize=ReleaseFast
 
+echo "========================================================================"
+echo "bench-geom: backend=tinybvh (tri3 only)"
+echo "========================================================================"
+./zig-out/bin/bench-geom --bvh-backend tinybvh --elem tri3 "$@"
+
 for backend in classic tinycurve; do
     echo "========================================================================"
     echo "bench-geom: backend=${backend} aabb-strat=expand"

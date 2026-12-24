@@ -16,6 +16,7 @@ const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
+const tinybvh = @import("tinybvh.zig");
 const bvh_simd = @import("bvh_simd.zig");
 const intersect_simd = @import("intersect_simd.zig");
 const shapefun = @import("shapefun.zig");
@@ -649,7 +650,7 @@ pub fn intersectTlas(
 
 noinline fn finalizeClosestHit(
     ray: ray_mod.Ray,
-    best_hit: ClosestHit,
+    best_hit: anytype,
     shading: types.ShadingType,
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
@@ -668,8 +669,8 @@ noinline fn finalizeClosestHit(
     hit_out.thickness = win_blas.thickness;
     switch (win_blas.element_type) {
         inline else => |elem_type| overwriteHitElem(
-            ElemKernel(elem_type, BlasT).nodes_num,
-            BlasT,
+            elem_type.nodesPerElem(),
+            @TypeOf(win_blas.*),
             win_blas,
             best_hit.elem_idx,
             shading,
@@ -687,6 +688,10 @@ pub fn intersectBlas(
     slab: RaySlabData,
     best_hit: *ClosestHit(BlasT),
 ) void {
+    if (comptime BlasT == tinybvh.Blas) {
+        tinybvh.intersectBlasClosest(ClosestHit(BlasT), ray, mesh_blas, best_hit);
+        return;
+    }
     switch (mesh_blas.element_type) {
         inline else => |elem_type| intersectBlasKernel(
             BlasT,
@@ -840,7 +845,7 @@ noinline fn intersectBlasKernel(
                 const packs = mesh_blas.leaf_tri3_packs.ptr;
                 for (pack_offset..(pack_offset + pack_count)) |pp| {
                     intersect_simd.intersectTri3Pack(
-                        ClosestHit,
+                        HitT,
                         ray,
                         mesh_blas,
                         &packs[pp],

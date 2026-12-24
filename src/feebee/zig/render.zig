@@ -15,6 +15,7 @@ const sobol = @import("sobol.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
+const tinybvh = @import("tinybvh.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
 const imageio = @import("imageio.zig");
@@ -171,6 +172,29 @@ pub fn renderScene(
             },
             .tinycurve => {
                 var tlas = try tinycurvebvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    scene,
+                    ff,
+                    config.bvh,
+                );
+                defer tlas.deinit(outer_alloc);
+                try renderFrameCameras(
+                    io,
+                    &chunk_exec,
+                    scene,
+                    &tlas,
+                    config,
+                    file_output,
+                    out_pixels,
+                    scratch_img,
+                    image_size,
+                    channels,
+                    ff,
+                );
+            },
+            .tinybvh => {
+                var tlas = try tinybvh.buildAccelerationStructuresWithExecutor(
                     outer_alloc,
                     exec_ptr,
                     scene,
@@ -353,6 +377,51 @@ pub fn renderImageSingleThread(
 // Private Helper Functions
 // --------------------------------------------------------------------------------------
 
+fn castPrimaryRay(
+    primary_ray: ray_mod.Ray,
+    scene_tlas: anytype,
+    config: *const types.RenderConfig,
+) Vec3F {
+    var hit = types.HitRecord{};
+    if (intersect.intersectTlas(
+        primary_ray,
+        scene_tlas,
+        config.shading,
+        config.texture_sampler,
+        &hit,
+    )) {
+        return hit.face_color;
+    }
+    return config.background_color;
+}
+
+fn writePixelColor(
+    pixel_color_in: Vec3F,
+    pixel_idx: usize,
+    grayscale: bool,
+    out_image: []F,
+) void {
+    var pixel_color = pixel_color_in;
+    for (0..3) |ch| {
+        pixel_color.vec[ch] = std.math.clamp(
+            pixel_color.vec[ch],
+            @as(F, 0.0),
+            @as(F, 1.0),
+        );
+    }
+    if (grayscale) {
+        const gray: F = 0.2126 * pixel_color.vec[0] +
+            0.7152 * pixel_color.vec[1] +
+            0.0722 * pixel_color.vec[2];
+        out_image[pixel_idx] = gray;
+    } else {
+        const base = pixel_idx * 3;
+        out_image[base + 0] = pixel_color.vec[0];
+        out_image[base + 1] = pixel_color.vec[1];
+        out_image[base + 2] = pixel_color.vec[2];
+    }
+}
+
 fn renderRowRange(
     camera: *const types.CameraDescriptor,
     scene_tlas: anytype,
@@ -362,14 +431,108 @@ fn renderRowRange(
     row_end: usize,
     out_image: []F,
 ) void {
+    switch (config.ray_mode) {
+        inline else => |rm| switch (config.sample_mode) {
+            inline else => |sm| renderRowRangeMode(
+                rm,
+                sm,
+                camera,
+                scene_tlas,
+                scene_ri,
+                config,
+                row_start,
+                row_end,
+                out_image,
+            ),
+        },
+    }
+}
+
+fn renderRowRangeMode(
+    comptime ray_mode: types.RayMode,
+    comptime sample_mode: types.SampleMode,
+    camera: *const types.CameraDescriptor,
+    scene_tlas: anytype,
+    scene_ri: F,
+    config: *const types.RenderConfig,
+    row_start: usize,
+    row_end: usize,
+    out_image: []F,
+) void {
     const width = config.image_width;
+    const is_thin_lens = camera.isThinLens();
+    var ray_stack: materials.RayStack = undefined;
+
+    if (comptime sample_mode == .rect) {
+        const sub_n: usize = @max(@as(usize, config.subpx_n), 1);
+        const inv_sub: F = 1.0 / @as(F, @floatFromInt(sub_n));
+        const inv_total: F = inv_sub * inv_sub;
+
+        for (row_start..row_end) |jj| {
+            const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
+            const row_origin = camera.pixel_00_center.add(
+                camera.pixel_spacing_y.mulScal(row_y),
+            );
+            for (0..width) |ii| {
+                const col_x: F = @as(F, @floatFromInt(ii)) - 0.5;
+                const px_origin = row_origin.add(
+                    camera.pixel_spacing_x.mulScal(col_x),
+                );
+                var pixel_color = Vec3F.initZeros();
+                const px_scramble = if (comptime ray_mode == .ray_trace)
+                    sobol.pixelScramble(@intCast(ii), @intCast(jj))
+                else
+                    0;
+                var sample_idx: u32 = 0;
+
+                for (0..sub_n) |sy| {
+                    const fy: F = (@as(F, @floatFromInt(sy)) + 0.5) * inv_sub;
+                    const row_pt = px_origin.add(camera.pixel_spacing_y.mulScal(fy));
+                    for (0..sub_n) |sx| {
+                        const fx: F = (@as(F, @floatFromInt(sx)) + 0.5) * inv_sub;
+                        const pixel_sample = row_pt.add(
+                            camera.pixel_spacing_x.mulScal(fx),
+                        );
+                        const primary_ray = ray_mod.primaryRayPinhole(
+                            camera.center,
+                            pixel_sample,
+                        );
+                        const sample_color = if (comptime ray_mode == .ray_cast)
+                            castPrimaryRay(primary_ray, scene_tlas, config)
+                        else blk: {
+                            const sampler = sobol.SobolSampler{
+                                .index = sample_idx,
+                                .scramble = px_scramble,
+                            };
+                            sample_idx += 1;
+                            break :blk traceRayStack(
+                                primary_ray,
+                                scene_tlas,
+                                scene_ri,
+                                config,
+                                sampler,
+                                &ray_stack,
+                            );
+                        };
+                        pixel_color = pixel_color.add(sample_color);
+                    }
+                }
+
+                writePixelColor(
+                    pixel_color.mulScal(inv_total),
+                    jj * width + ii,
+                    config.grayscale,
+                    out_image,
+                );
+            }
+        }
+        return;
+    }
+
     const samples = config.samples;
     const min_samples = std.math.clamp(config.min_samples, 1, samples);
     const use_adaptive = (config.adaptive_error_threshold > 0.0) and
         (min_samples < samples);
-    const is_thin_lens = camera.isThinLens();
-
-    var ray_stack: materials.RayStack = undefined;
 
     for (row_start..row_end) |jj| {
         const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
@@ -408,14 +571,17 @@ fn renderRowRange(
                 else
                     ray_mod.primaryRayPinhole(camera.center, pixel_sample);
 
-                const sample_color = traceRayStack(
-                    primary_ray,
-                    scene_tlas,
-                    scene_ri,
-                    config,
-                    sampler,
-                    &ray_stack,
-                );
+                const sample_color = if (comptime ray_mode == .ray_cast)
+                    castPrimaryRay(primary_ray, scene_tlas, config)
+                else
+                    traceRayStack(
+                        primary_ray,
+                        scene_tlas,
+                        scene_ri,
+                        config,
+                        sampler,
+                        &ray_stack,
+                    );
                 pixel_color = pixel_color.add(sample_color);
                 samples_taken += 1;
 
@@ -442,27 +608,12 @@ fn renderRowRange(
 
             const safe_samples: usize = @max(samples_taken, 1);
             const inv_samples: F = 1.0 / @as(F, @floatFromInt(safe_samples));
-            pixel_color = pixel_color.mulScal(inv_samples);
-            for (0..3) |ch| {
-                pixel_color.vec[ch] = std.math.clamp(
-                    pixel_color.vec[ch],
-                    @as(F, 0.0),
-                    @as(F, 1.0),
-                );
-            }
-
-            const pixel_idx = jj * width + ii;
-            if (config.grayscale) {
-                const gray: F = 0.2126 * pixel_color.vec[0] +
-                    0.7152 * pixel_color.vec[1] +
-                    0.0722 * pixel_color.vec[2];
-                out_image[pixel_idx] = gray;
-            } else {
-                const base = pixel_idx * 3;
-                out_image[base + 0] = pixel_color.vec[0];
-                out_image[base + 1] = pixel_color.vec[1];
-                out_image[base + 2] = pixel_color.vec[2];
-            }
+            writePixelColor(
+                pixel_color.mulScal(inv_samples),
+                jj * width + ii,
+                config.grayscale,
+                out_image,
+            );
         }
     }
 }
