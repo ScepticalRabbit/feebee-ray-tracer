@@ -38,6 +38,7 @@ const BenchArgs = struct {
     json_out: bool = false,
     crossover: bool = false,
     elem_filter: ?[]const u8 = null,
+    bvh_cfg: feebee.BvhConfig = .{},
 };
 
 fn durationSeconds(start: Timestamp, end: Timestamp) f64 {
@@ -91,6 +92,27 @@ fn parseBenchArgs(
             out.crossover = true;
         } else if (std.mem.eql(u8, arg, "--elem")) {
             out.elem_filter = iter.next() orelse return error.MissingArgValue;
+        } else if (std.mem.eql(u8, arg, "--bvh-backend")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            if (std.mem.eql(u8, val, "classic")) {
+                out.bvh_cfg.backend = .classic;
+            } else if (std.mem.eql(u8, val, "tinycurve")) {
+                out.bvh_cfg.backend = .tinycurve;
+            } else {
+                return error.InvalidBvhBackend;
+            }
+        } else if (std.mem.eql(u8, arg, "--aabb-strat")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            if (std.mem.eql(u8, val, "expand")) {
+                out.bvh_cfg.highord_aabb_strat = .expand;
+            } else if (std.mem.eql(u8, val, "bezier")) {
+                out.bvh_cfg.highord_aabb_strat = .bezier;
+            } else {
+                return error.InvalidAabbStrat;
+            }
+        } else if (std.mem.eql(u8, arg, "--bezier-subdivs")) {
+            const val = iter.next() orelse return error.MissingArgValue;
+            out.bvh_cfg.bezier_subdivs = try std.fmt.parseInt(u8, val, 10);
         }
     }
     return out;
@@ -238,30 +260,63 @@ fn runGeomCase(
         null;
 
     for (0..bench_args.warmups) |_| {
-        var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
-            outer_alloc,
-            exec_ptr,
-            &scene,
-            0,
-        );
-        defer tlas.deinit(outer_alloc);
-        if (chunk_exec) |*exec| {
-            feebee.render.renderImage(
-                exec,
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        } else {
-            feebee.render.renderImageSingleThread(
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
+        switch (bench_args.bvh_cfg.backend) {
+            .classic => {
+                var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                defer tlas.deinit(outer_alloc);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+            },
+            .tinycurve => {
+                var tlas = try feebee.tinycurvebvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                defer tlas.deinit(outer_alloc);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+            },
         }
     }
 
@@ -274,40 +329,82 @@ fn runGeomCase(
 
     var bvh_nodes: usize = 0;
     for (0..bench_args.repeats) |rr| {
-        const t_bvh_0 = Timestamp.now(io, .awake);
-        var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
-            outer_alloc,
-            exec_ptr,
-            &scene,
-            0,
-        );
-        const t_bvh_1 = Timestamp.now(io, .awake);
-        defer tlas.deinit(outer_alloc);
-        bvh_nodes = tlas.blases[0].tree_nodes.len;
+        var bvh_sec: f64 = 0.0;
+        var rend_sec: f64 = 0.0;
+        switch (bench_args.bvh_cfg.backend) {
+            .classic => {
+                const t_bvh_0 = Timestamp.now(io, .awake);
+                var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                const t_bvh_1 = Timestamp.now(io, .awake);
+                defer tlas.deinit(outer_alloc);
+                bvh_nodes = tlas.blases[0].tree_nodes.len;
 
-        const t_rend_0 = Timestamp.now(io, .awake);
-        if (chunk_exec) |*exec| {
-            feebee.render.renderImage(
-                exec,
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        } else {
-            feebee.render.renderImageSingleThread(
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
+                const t_rend_0 = Timestamp.now(io, .awake);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+                const t_rend_1 = Timestamp.now(io, .awake);
+                bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
+                rend_sec = durationSeconds(t_rend_0, t_rend_1);
+            },
+            .tinycurve => {
+                const t_bvh_0 = Timestamp.now(io, .awake);
+                var tlas = try feebee.tinycurvebvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    &scene,
+                    0,
+                    bench_args.bvh_cfg,
+                );
+                const t_bvh_1 = Timestamp.now(io, .awake);
+                defer tlas.deinit(outer_alloc);
+                bvh_nodes = tlas.blases[0].bvh4_nodes.len;
+
+                const t_rend_0 = Timestamp.now(io, .awake);
+                if (chunk_exec) |*exec| {
+                    feebee.render.renderImage(
+                        exec,
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                } else {
+                    feebee.render.renderImageSingleThread(
+                        &cameras[0],
+                        &tlas,
+                        scene.refractive_index,
+                        &render_cfg,
+                        pixels,
+                    );
+                }
+                const t_rend_1 = Timestamp.now(io, .awake);
+                bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
+                rend_sec = durationSeconds(t_rend_0, t_rend_1);
+            },
         }
-        const t_rend_1 = Timestamp.now(io, .awake);
-
-        const bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
-        const rend_sec = durationSeconds(t_rend_0, t_rend_1);
         bvh_times[rr] = bvh_sec;
         rend_times[rr] = rend_sec;
         total_times[rr] = bvh_sec + rend_sec;
@@ -475,6 +572,7 @@ fn runBvhCrossover(
             1,
             &scene,
             0,
+            .{},
         );
         warm.deinit(outer_alloc);
 
@@ -496,6 +594,7 @@ fn runBvhCrossover(
                 1,
                 &scene,
                 0,
+                .{},
             );
             const t3 = Timestamp.now(io, .awake);
             tlas_p.deinit(outer_alloc);

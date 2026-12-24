@@ -50,6 +50,22 @@ pub const ShadingType = enum(u8) {
     angle_averaged = 2,
 };
 
+pub const BvhBackend = enum(u8) {
+    classic = 0,
+    tinycurve = 1,
+};
+
+pub const HighOrdAabbStrat = enum(u8) {
+    expand = 0,
+    bezier = 1,
+};
+
+pub const BvhConfig = struct {
+    backend: BvhBackend = .classic,
+    highord_aabb_strat: HighOrdAabbStrat = .expand,
+    bezier_subdivs: u8 = 0,
+};
+
 pub const TextureSampler = enum(u8) {
     nearest = 0,
     lanczos_2 = 1,
@@ -173,6 +189,7 @@ pub const RenderConfig = struct {
     background_color: Vec3F = Vec3F.initZeros(),
     grayscale: bool = false,
     parallel: ParallelConfig = .auto,
+    bvh: BvhConfig = .{},
 };
 
 pub const FileOutputConfig = struct {

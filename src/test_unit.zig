@@ -483,3 +483,125 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
         try std.testing.expectEqualSlices(F, ref_pixels, par_pixels);
     }
 }
+
+test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
+    const tol = feebee.buildconfig.tol.aabb_min_buffer;
+
+    // Strongly curved tri6: mid-edge nodes pushed in +z and outward in x/y.
+    const tri6_coords = [_]F{
+        0.0,  0.0,   0.0,
+        1.0,  0.0,   0.0,
+        0.0,  1.0,   0.0,
+        0.5,  -0.35, 0.45,
+        0.75, 0.75,  -0.4,
+        -0.3, 0.5,   0.35,
+    };
+    var tri6_box = feebee.bvh.AABB.initEmpty();
+    feebee.bvh.AABB.buildForElementBezier(.tri6, &tri6_box, &tri6_coords);
+    tri6_box.expand(0.0, tol);
+    for (0..21) |ii| {
+        const xi = @as(F, @floatFromInt(ii)) / 20.0;
+        for (0..21) |jj| {
+            const eta = @as(F, @floatFromInt(jj)) / 20.0;
+            if (xi + eta > 1.0 + 1.0e-9) {
+                continue;
+            }
+            const w = feebee.shapefun.shapeWeights(6, xi, eta);
+            for (0..3) |ax| {
+                var val: F = 0.0;
+                for (0..6) |nn| {
+                    val += w[nn] * tri6_coords[nn * 3 + ax];
+                }
+                try std.testing.expect(val >= tri6_box.corner_min[ax]);
+                try std.testing.expect(val <= tri6_box.corner_max[ax]);
+            }
+        }
+    }
+
+    // Strongly curved quad8.
+    const quad8_coords = [_]F{
+        -1.0,  -1.0, 0.0,
+        1.0,   -1.0, 0.0,
+        1.0,   1.0,  0.0,
+        -1.0,  1.0,  0.0,
+        0.0,   -1.4, 0.5,
+        1.35,  0.0,  -0.45,
+        0.0,   1.4,  0.5,
+        -1.35, 0.0,  -0.45,
+    };
+    var quad8_box = feebee.bvh.AABB.initEmpty();
+    feebee.bvh.AABB.buildForElementBezier(.quad8, &quad8_box, &quad8_coords);
+    quad8_box.expand(0.0, tol);
+    for (0..21) |ii| {
+        const xi = -1.0 + 2.0 * @as(F, @floatFromInt(ii)) / 20.0;
+        for (0..21) |jj| {
+            const eta = -1.0 + 2.0 * @as(F, @floatFromInt(jj)) / 20.0;
+            const w = feebee.shapefun.shapeWeights(8, xi, eta);
+            for (0..3) |ax| {
+                var val: F = 0.0;
+                for (0..8) |nn| {
+                    val += w[nn] * quad8_coords[nn * 3 + ax];
+                }
+                try std.testing.expect(val >= quad8_box.corner_min[ax]);
+                try std.testing.expect(val <= quad8_box.corner_max[ax]);
+            }
+        }
+    }
+
+    // Strongly curved quad9 with strong center bulge.
+    const quad9_coords = [_]F{
+        -1.0, -1.0, 0.0,
+        1.0,  -1.0, 0.0,
+        1.0,  1.0,  0.0,
+        -1.0, 1.0,  0.0,
+        0.0,  -1.2, 0.2,
+        1.2,  0.0,  -0.2,
+        0.0,  1.2,  0.2,
+        -1.2, 0.0,  -0.2,
+        0.0,  0.0,  0.85,
+    };
+    var quad9_box = feebee.bvh.AABB.initEmpty();
+    feebee.bvh.AABB.buildForElementBezier(.quad9, &quad9_box, &quad9_coords);
+    quad9_box.expand(0.0, tol);
+    for (0..21) |ii| {
+        const xi = -1.0 + 2.0 * @as(F, @floatFromInt(ii)) / 20.0;
+        for (0..21) |jj| {
+            const eta = -1.0 + 2.0 * @as(F, @floatFromInt(jj)) / 20.0;
+            const w = feebee.shapefun.shapeWeights(9, xi, eta);
+            for (0..3) |ax| {
+                var val: F = 0.0;
+                for (0..9) |nn| {
+                    val += w[nn] * quad9_coords[nn * 3 + ax];
+                }
+                try std.testing.expect(val >= quad9_box.corner_min[ax]);
+                try std.testing.expect(val <= quad9_box.corner_max[ax]);
+            }
+        }
+    }
+
+    // De Casteljau subdivision monotonically tightens bounds while still enclosing surface.
+    var tri6_sub1 = feebee.bvh.AABB.initEmpty();
+    feebee.bvh.AABB.buildForElementBezierSubdiv(.tri6, &tri6_sub1, &tri6_coords, 1);
+    tri6_sub1.expand(0.0, tol);
+    try std.testing.expect(tri6_sub1.surfaceArea() <= tri6_box.surfaceArea() + 1.0e-9);
+
+    var quad9_sub1 = feebee.bvh.AABB.initEmpty();
+    feebee.bvh.AABB.buildForElementBezierSubdiv(.quad9, &quad9_sub1, &quad9_coords, 1);
+    quad9_sub1.expand(0.0, tol);
+    try std.testing.expect(quad9_sub1.surfaceArea() <= quad9_box.surfaceArea() + 1.0e-9);
+    for (0..21) |ii| {
+        const xi = -1.0 + 2.0 * @as(F, @floatFromInt(ii)) / 20.0;
+        for (0..21) |jj| {
+            const eta = -1.0 + 2.0 * @as(F, @floatFromInt(jj)) / 20.0;
+            const w = feebee.shapefun.shapeWeights(9, xi, eta);
+            for (0..3) |ax| {
+                var val: F = 0.0;
+                for (0..9) |nn| {
+                    val += w[nn] * quad9_coords[nn * 3 + ax];
+                }
+                try std.testing.expect(val >= quad9_sub1.corner_min[ax]);
+                try std.testing.expect(val <= quad9_sub1.corner_max[ax]);
+            }
+        }
+    }
+}

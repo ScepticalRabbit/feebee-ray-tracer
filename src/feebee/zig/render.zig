@@ -14,6 +14,7 @@ const ray_mod = @import("ray.zig");
 const sobol = @import("sobol.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
+const tinycurvebvh = @import("tinycurvebvh.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
 const imageio = @import("imageio.zig");
@@ -144,59 +145,114 @@ pub fn renderScene(
             exec
         else
             null;
-        var tlas = try bvh.buildAccelerationStructuresWithExecutor(
-            outer_alloc,
-            exec_ptr,
-            scene,
-            ff,
-        );
-        defer tlas.deinit(outer_alloc);
-
-        for (scene.cameras, 0..) |camera, cc| {
-            const img_slice: []F = if (out_pixels) |buf| blk: {
-                const base = (ff * scene.cameras.len + cc) * image_size;
-                break :blk buf[base .. base + image_size];
-            } else scratch_img.?;
-
-            if (chunk_exec) |*exec| {
-                renderImage(
-                    exec,
-                    &camera,
-                    &tlas,
-                    scene.refractive_index,
-                    config,
-                    img_slice,
+        switch (config.bvh.backend) {
+            .classic => {
+                var tlas = try bvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    scene,
+                    ff,
+                    config.bvh,
                 );
-            } else {
-                renderImageSingleThread(
-                    &camera,
-                    &tlas,
-                    scene.refractive_index,
-                    config,
-                    img_slice,
-                );
-            }
-
-            if (file_output) |fout| {
-                var name_buf: [128]u8 = undefined;
-                const base_name = try std.fmt.bufPrint(
-                    &name_buf,
-                    "rtimage_{d}_cam{d}",
-                    .{ ff, cc },
-                );
-                try imageio.saveFeebeeImage(
+                defer tlas.deinit(outer_alloc);
+                try renderFrameCameras(
                     io,
-                    fout.out_dir,
-                    base_name,
-                    img_slice,
-                    config.image_height,
-                    config.image_width,
+                    &chunk_exec,
+                    scene,
+                    &tlas,
+                    config,
+                    file_output,
+                    out_pixels,
+                    scratch_img,
+                    image_size,
                     channels,
-                    fout.format,
-                    fout.bit_depth,
-                    fout.channel_count,
+                    ff,
                 );
-            }
+            },
+            .tinycurve => {
+                var tlas = try tinycurvebvh.buildAccelerationStructuresWithExecutor(
+                    outer_alloc,
+                    exec_ptr,
+                    scene,
+                    ff,
+                    config.bvh,
+                );
+                defer tlas.deinit(outer_alloc);
+                try renderFrameCameras(
+                    io,
+                    &chunk_exec,
+                    scene,
+                    &tlas,
+                    config,
+                    file_output,
+                    out_pixels,
+                    scratch_img,
+                    image_size,
+                    channels,
+                    ff,
+                );
+            },
+        }
+    }
+}
+
+fn renderFrameCameras(
+    io: std.Io,
+    chunk_exec: *?parachunkexec.ParaChunkExecutor,
+    scene: *const types.SceneDescriptor,
+    tlas: anytype,
+    config: *const types.RenderConfig,
+    file_output: ?types.FileOutputConfig,
+    out_pixels: ?[]F,
+    scratch_img: ?[]F,
+    image_size: usize,
+    channels: usize,
+    ff: usize,
+) !void {
+    for (scene.cameras, 0..) |camera, cc| {
+        const img_slice: []F = if (out_pixels) |buf| blk: {
+            const base = (ff * scene.cameras.len + cc) * image_size;
+            break :blk buf[base .. base + image_size];
+        } else scratch_img.?;
+
+        if (chunk_exec.*) |*exec| {
+            renderImage(
+                exec,
+                &camera,
+                tlas,
+                scene.refractive_index,
+                config,
+                img_slice,
+            );
+        } else {
+            renderImageSingleThread(
+                &camera,
+                tlas,
+                scene.refractive_index,
+                config,
+                img_slice,
+            );
+        }
+
+        if (file_output) |fout| {
+            var name_buf: [128]u8 = undefined;
+            const base_name = try std.fmt.bufPrint(
+                &name_buf,
+                "rtimage_{d}_cam{d}",
+                .{ ff, cc },
+            );
+            try imageio.saveFeebeeImage(
+                io,
+                fout.out_dir,
+                base_name,
+                img_slice,
+                config.image_height,
+                config.image_width,
+                channels,
+                fout.format,
+                fout.bit_depth,
+                fout.channel_count,
+            );
         }
     }
 }
@@ -204,11 +260,12 @@ pub fn renderScene(
 pub fn renderImage(
     chunk_exec: *parachunkexec.ParaChunkExecutor,
     camera: *const types.CameraDescriptor,
-    scene_tlas: *const bvh.Tlas,
+    scene_tlas: anytype,
     scene_ri: F,
     config: *const types.RenderConfig,
     out_image: []F,
 ) void {
+    const TlasPtr = @TypeOf(scene_tlas);
     const height = config.image_height;
     if (chunk_exec.workers_num <= 1 or height <= 1) {
         renderRowRange(
@@ -225,7 +282,7 @@ pub fn renderImage(
 
     const RenderRowCtx = struct {
         camera: *const types.CameraDescriptor,
-        scene_tlas: *const bvh.Tlas,
+        scene_tlas: TlasPtr,
         scene_ri: F,
         config: *const types.RenderConfig,
         out_image: []F,
@@ -276,7 +333,7 @@ pub fn renderImage(
 
 pub fn renderImageSingleThread(
     camera: *const types.CameraDescriptor,
-    scene_tlas: *const bvh.Tlas,
+    scene_tlas: anytype,
     scene_ri: F,
     config: *const types.RenderConfig,
     out_image: []F,
@@ -298,7 +355,7 @@ pub fn renderImageSingleThread(
 
 fn renderRowRange(
     camera: *const types.CameraDescriptor,
-    scene_tlas: *const bvh.Tlas,
+    scene_tlas: anytype,
     scene_ri: F,
     config: *const types.RenderConfig,
     row_start: usize,
@@ -412,7 +469,7 @@ fn renderRowRange(
 
 fn traceRayStack(
     primary_ray: ray_mod.Ray,
-    scene_tlas: *const bvh.Tlas,
+    scene_tlas: anytype,
     scene_ri: F,
     config: *const types.RenderConfig,
     sampler: sobol.SobolSampler,

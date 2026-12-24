@@ -74,6 +74,7 @@ pub fn main(init: std.process.Init) !void {
                 exec_ptr,
                 &loaded.scene,
                 ff,
+                loaded.config.bvh,
             );
             defer tlas.deinit(outer_alloc);
             for (loaded.scene.cameras, 0..) |camera, cc| {
@@ -118,6 +119,7 @@ pub fn main(init: std.process.Init) !void {
                 exec_ptr,
                 &loaded.scene,
                 ff,
+                loaded.config.bvh,
             );
             const t_bvh_1 = Timestamp.now(io, .awake);
             defer tlas.deinit(outer_alloc);
