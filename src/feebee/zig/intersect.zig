@@ -766,6 +766,18 @@ noinline fn intersectBlasKernel(
 ) void {
     const HitT = ClosestHit(BlasT);
     if (comptime BlasT == tinycurvebvh.Blas) {
+        if (comptime (buildconfig.simd_leaf != .off and GK.element_type == .tri3)) {
+            if (mesh_blas.bvh4_flat.len > 0) {
+                tinycurvebvh.traverseBvh4Tri3(
+                    HitT,
+                    ray,
+                    mesh_blas,
+                    slab.inv_dir.vec,
+                    best_hit,
+                );
+                return;
+            }
+        }
         const proj_basis = GK.initBasis(ray);
         const LeafCtx = struct {
             ray: ray_mod.Ray,

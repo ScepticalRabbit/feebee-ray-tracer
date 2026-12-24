@@ -10,8 +10,11 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const lagomath = @import("lagomath");
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
+const Vec3F = buildconfig.Vec3F;
+const ray_mod = @import("ray.zig");
 const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
@@ -63,13 +66,39 @@ pub const Bvh4Node = struct {
     /// 8-octant front-to-back lane permutation: slot `s` for octant `o` is
     /// `(perm[s] >> (o * 2)) & 3`, with `s = 3` nearest and `s = 0` farthest.
     perm: [4]u32 = .{ 0, 0, 0, 0 },
-    /// Binary node index corresponding to each valid child (used by `refit`).
-    bin_child: [4]u32 = .{ invalid_child, invalid_child, invalid_child, invalid_child },
 };
+
+pub const Tri4Leaf = struct {
+    v0x: Vec4F = @splat(0.0),
+    v0y: Vec4F = @splat(0.0),
+    v0z: Vec4F = @splat(0.0),
+    e1x: Vec4F = @splat(0.0),
+    e1y: Vec4F = @splat(0.0),
+    e1z: Vec4F = @splat(0.0),
+    e2x: Vec4F = @splat(0.0),
+    e2y: Vec4F = @splat(0.0),
+    e2z: Vec4F = @splat(0.0),
+    elem_idx: [4]u32 = .{ 0, 0, 0, 0 },
+    valid_mask: u32 = 0,
+    _pad: [3]u32 = .{ 0, 0, 0 },
+};
+
+pub const bvh4_block_bytes: usize = 32;
+pub const bvh4_node_blocks: usize = @sizeOf(Bvh4Node) / bvh4_block_bytes;
+pub const tri4_leaf_blocks: usize = @sizeOf(Tri4Leaf) / bvh4_block_bytes;
+
+comptime {
+    std.debug.assert(@sizeOf(Bvh4Node) % bvh4_block_bytes == 0);
+    std.debug.assert(@sizeOf(Tri4Leaf) % bvh4_block_bytes == 0);
+}
 
 pub const Blas = struct {
     bin_nodes: []BinNode,
     bvh4_nodes: []Bvh4Node,
+    /// Cold binary-child indices parallel to `bvh4_nodes`, used only by `refit`.
+    bvh4_bin_children: [][4]u32,
+    /// Single flat interleaved buffer of `Bvh4Node` + `Tri4Leaf` blocks for `tri3`.
+    bvh4_flat: []align(32) [bvh4_block_bytes]u8 = &.{},
     leaf_ranges: []LeafRange,
     /// Maps leaf-contiguous element position back to original mesh element index.
     elem_order: []u32,
@@ -93,6 +122,10 @@ pub const Blas = struct {
     pub fn deinit(self: *Blas, alloc: std.mem.Allocator) void {
         alloc.free(self.bin_nodes);
         alloc.free(self.bvh4_nodes);
+        alloc.free(self.bvh4_bin_children);
+        if (self.bvh4_flat.len > 0) {
+            alloc.free(self.bvh4_flat);
+        }
         alloc.free(self.leaf_ranges);
         alloc.free(self.elem_order);
         alloc.free(self.leaf_coords);
@@ -284,7 +317,7 @@ pub fn refitBlas(
     }
 
     // Refresh 4-wide BVH4 node AABBs in-place from their corresponding binary children.
-    for (blas.bvh4_nodes) |*node4| {
+    for (blas.bvh4_nodes, 0..) |*node4, nn| {
         var xmin: [4]F = .{ std.math.inf(F), std.math.inf(F), std.math.inf(F), std.math.inf(F) };
         var xmax: [4]F = .{
             -std.math.inf(F),
@@ -297,8 +330,9 @@ pub fn refitBlas(
         var zmin: [4]F = xmin;
         var zmax: [4]F = xmax;
 
+        const bin_ch = blas.bvh4_bin_children[nn];
         for (0..4) |lane| {
-            const b_idx = node4.bin_child[lane];
+            const b_idx = bin_ch[lane];
             if (b_idx != invalid_child) {
                 const bb = blas.bin_nodes[b_idx].bounding_box;
                 xmin[lane] = bb.corner_min[0];
@@ -316,6 +350,288 @@ pub fn refitBlas(
         node4.ymax = ymax;
         node4.zmin = zmin;
         node4.zmax = zmax;
+    }
+}
+
+/// WiVe octant-specialised 4-wide @Vector(4, F) traversal for `tri3` using the single
+/// flat interleaved `Bvh4Node` + `Tri4Leaf` buffer (`bvh4_flat`).
+pub fn traverseBvh4Tri3(
+    comptime ClosestHitT: type,
+    ray: ray_mod.Ray,
+    blas: *const Blas,
+    inv_dir: [3]F,
+    best_hit: *ClosestHitT,
+) void {
+    const octant: u3 =
+        (@as(u3, @intFromBool(inv_dir[0] >= 0.0)) << 0) |
+        (@as(u3, @intFromBool(inv_dir[1] >= 0.0)) << 1) |
+        (@as(u3, @intFromBool(inv_dir[2] >= 0.0)) << 2);
+
+    switch (octant) {
+        inline 0...7 => |oct| traverseBvh4OctantTri3(
+            oct,
+            ClosestHitT,
+            ray,
+            blas,
+            inv_dir,
+            best_hit,
+        ),
+    }
+}
+
+fn traverseBvh4OctantTri3(
+    comptime octant: u3,
+    comptime ClosestHitT: type,
+    ray: ray_mod.Ray,
+    blas: *const Blas,
+    inv_dir: [3]F,
+    best_hit: *ClosestHitT,
+) void {
+    const pos_x = (octant & 1) != 0;
+    const pos_y = (octant & 2) != 0;
+    const pos_z = (octant & 4) != 0;
+    const sign_shift: u5 = @as(u5, octant) * 2;
+
+    const flat = blas.bvh4_flat.ptr;
+    const origin = ray.origin.vec;
+    const dir = ray.direction.vec;
+
+    const zero4: Vec4F = @splat(0.0);
+    const one4: Vec4F = @splat(1.0);
+    const eps4: Vec4F = @splat(1.0e-12);
+    const t_min4: Vec4F = @splat(ray.t_min);
+    const t_max4: Vec4F = @splat(ray.t_max);
+
+    const ox4: Vec4F = @splat(origin[0]);
+    const oy4: Vec4F = @splat(origin[1]);
+    const oz4: Vec4F = @splat(origin[2]);
+    const dx4: Vec4F = @splat(dir[0]);
+    const dy4: Vec4F = @splat(dir[1]);
+    const dz4: Vec4F = @splat(dir[2]);
+
+    const rdx4: Vec4F = @splat(inv_dir[0]);
+    const rdy4: Vec4F = @splat(inv_dir[1]);
+    const rdz4: Vec4F = @splat(inv_dir[2]);
+    const neg_ox_rdx4: Vec4F = @splat(-(origin[0] * inv_dir[0]));
+    const neg_oy_rdy4: Vec4F = @splat(-(origin[1] * inv_dir[1]));
+    const neg_oz_rdz4: Vec4F = @splat(-(origin[2] * inv_dir[2]));
+
+    var node_stack: [max_bvh4_stack]u32 = undefined;
+    var dist_stack: [max_bvh4_stack]F = undefined;
+    var stack_ptr: usize = 0;
+
+    var node_idx: u32 = 0;
+    var t_cur: F = best_hit.t;
+    var t4: Vec4F = @splat(t_cur);
+
+    var hit_leaf: ?*const Tri4Leaf = null;
+    var hit_lane: usize = 0;
+    var hit_u: F = 0.0;
+    var hit_v: F = 0.0;
+
+    outer: while (true) {
+        while ((node_idx & leaf_bit) == 0) {
+            const node: *const Bvh4Node = @ptrCast(&flat[node_idx]);
+            const bx_lo = if (pos_x) node.xmin else node.xmax;
+            const bx_hi = if (pos_x) node.xmax else node.xmin;
+            const by_lo = if (pos_y) node.ymin else node.ymax;
+            const by_hi = if (pos_y) node.ymax else node.ymin;
+            const bz_lo = if (pos_z) node.zmin else node.zmax;
+            const bz_hi = if (pos_z) node.zmax else node.zmin;
+
+            const tx1 = @mulAdd(Vec4F, bx_lo, rdx4, neg_ox_rdx4);
+            const ty1 = @mulAdd(Vec4F, by_lo, rdy4, neg_oy_rdy4);
+            const tz1 = @mulAdd(Vec4F, bz_lo, rdz4, neg_oz_rdz4);
+            const tx2 = @mulAdd(Vec4F, bx_hi, rdx4, neg_ox_rdx4);
+            const ty2 = @mulAdd(Vec4F, by_hi, rdy4, neg_oy_rdy4);
+            const tz2 = @mulAdd(Vec4F, bz_hi, rdz4, neg_oz_rdz4);
+
+            const tmin = @max(@max(zero4, tx1), @max(ty1, tz1));
+            const tmax = @min(@min(tx2, t4), @min(ty2, tz2));
+            const hit_mask: u4 = @bitCast(tmin <= tmax);
+            const tmin_arr: [4]F = tmin;
+
+            const l3: u2 = @truncate(node.perm[3] >> sign_shift);
+            const l2: u2 = @truncate(node.perm[2] >> sign_shift);
+            const l1: u2 = @truncate(node.perm[1] >> sign_shift);
+            const l0: u2 = @truncate(node.perm[0] >> sign_shift);
+
+            const c3 = node.child[l3];
+            const c2 = node.child[l2];
+            const c1 = node.child[l1];
+            const c0 = node.child[l0];
+
+            const h3 = ((hit_mask >> l3) & 1) != 0;
+            const h2 = ((hit_mask >> l2) & 1) != 0;
+            const h1 = ((hit_mask >> l1) & 1) != 0;
+            const h0 = ((hit_mask >> l0) & 1) != 0;
+
+            if (h3) {
+                if (h0) {
+                    node_stack[stack_ptr] = c0;
+                    dist_stack[stack_ptr] = tmin_arr[l0];
+                    stack_ptr += 1;
+                }
+                if (h1) {
+                    node_stack[stack_ptr] = c1;
+                    dist_stack[stack_ptr] = tmin_arr[l1];
+                    stack_ptr += 1;
+                }
+                if (h2) {
+                    node_stack[stack_ptr] = c2;
+                    dist_stack[stack_ptr] = tmin_arr[l2];
+                    stack_ptr += 1;
+                }
+                node_idx = c3;
+            } else if (h2) {
+                if (h0) {
+                    node_stack[stack_ptr] = c0;
+                    dist_stack[stack_ptr] = tmin_arr[l0];
+                    stack_ptr += 1;
+                }
+                if (h1) {
+                    node_stack[stack_ptr] = c1;
+                    dist_stack[stack_ptr] = tmin_arr[l1];
+                    stack_ptr += 1;
+                }
+                node_idx = c2;
+            } else if (h1) {
+                if (h0) {
+                    node_stack[stack_ptr] = c0;
+                    dist_stack[stack_ptr] = tmin_arr[l0];
+                    stack_ptr += 1;
+                }
+                node_idx = c1;
+            } else if (h0) {
+                node_idx = c0;
+            } else {
+                while (true) {
+                    if (stack_ptr == 0) {
+                        break :outer;
+                    }
+                    stack_ptr -= 1;
+                    if (dist_stack[stack_ptr] <= t_cur) {
+                        node_idx = node_stack[stack_ptr];
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Branchless 4-wide Möller-Trumbore (single branch on final hit mask).
+        const leaf_block = node_idx & ~leaf_bit;
+        const leaf: *const Tri4Leaf = @ptrCast(&flat[leaf_block]);
+
+        const px = @mulAdd(Vec4F, dy4, leaf.e2z, -(dz4 * leaf.e2y));
+        const py = @mulAdd(Vec4F, dz4, leaf.e2x, -(dx4 * leaf.e2z));
+        const pz = @mulAdd(Vec4F, dx4, leaf.e2y, -(dy4 * leaf.e2x));
+
+        const tx = ox4 - leaf.v0x;
+        const ty = oy4 - leaf.v0y;
+        const tz = oz4 - leaf.v0z;
+
+        const det = @mulAdd(
+            Vec4F,
+            leaf.e1x,
+            px,
+            @mulAdd(Vec4F, leaf.e1y, py, leaf.e1z * pz),
+        );
+        const qx = @mulAdd(Vec4F, ty, leaf.e1z, -(tz * leaf.e1y));
+        const qy = @mulAdd(Vec4F, tz, leaf.e1x, -(tx * leaf.e1z));
+        const qz = @mulAdd(Vec4F, tx, leaf.e1y, -(ty * leaf.e1x));
+
+        const inv_det = one4 / det;
+        const bary_u = @mulAdd(
+            Vec4F,
+            tx,
+            px,
+            @mulAdd(Vec4F, ty, py, tz * pz),
+        ) * inv_det;
+        const bary_v = @mulAdd(
+            Vec4F,
+            dx4,
+            qx,
+            @mulAdd(Vec4F, dy4, qy, dz4 * qz),
+        ) * inv_det;
+        const t_val = @mulAdd(
+            Vec4F,
+            leaf.e2x,
+            qx,
+            @mulAdd(Vec4F, leaf.e2y, qy, leaf.e2z * qz),
+        ) * inv_det;
+
+        const hit_mask_v = (@abs(det) > eps4) &
+            (bary_u >= zero4) &
+            (bary_v >= zero4) &
+            ((bary_u + bary_v) <= one4) &
+            (t_val >= t_min4) &
+            (t_val <= t_max4) &
+            (t_val < t4);
+        var bits: u4 = @bitCast(hit_mask_v);
+        if (bits != 0) {
+            const t_arr: [4]F = t_val;
+            var win_lane: usize = 0;
+            var win_t: F = t_cur;
+            while (bits != 0) {
+                const lane: usize = @intCast(@ctz(bits));
+                bits &= bits - 1;
+                const cand_t = t_arr[lane];
+                if (cand_t < win_t) {
+                    win_t = cand_t;
+                    win_lane = lane;
+                }
+            }
+            const u_arr: [4]F = bary_u;
+            const v_arr: [4]F = bary_v;
+            t_cur = win_t;
+            t4 = @splat(t_cur);
+            hit_leaf = leaf;
+            hit_lane = win_lane;
+            hit_u = u_arr[win_lane];
+            hit_v = v_arr[win_lane];
+        }
+
+        var found_next = false;
+        while (stack_ptr > 0) {
+            stack_ptr -= 1;
+            if (dist_stack[stack_ptr] <= t_cur) {
+                node_idx = node_stack[stack_ptr];
+                found_next = true;
+                break;
+            }
+        }
+        if (!found_next) {
+            break;
+        }
+    }
+
+    if (hit_leaf) |leaf| {
+        const e1x_arr: [4]F = leaf.e1x;
+        const e1y_arr: [4]F = leaf.e1y;
+        const e1z_arr: [4]F = leaf.e1z;
+        const e2x_arr: [4]F = leaf.e2x;
+        const e2y_arr: [4]F = leaf.e2y;
+        const e2z_arr: [4]F = leaf.e2z;
+        const e1_win = lagomath.initVec3(
+            F,
+            e1x_arr[hit_lane],
+            e1y_arr[hit_lane],
+            e1z_arr[hit_lane],
+        );
+        const e2_win = lagomath.initVec3(
+            F,
+            e2x_arr[hit_lane],
+            e2y_arr[hit_lane],
+            e2z_arr[hit_lane],
+        );
+        const w_win = 1.0 - hit_u - hit_v;
+        best_hit.* = .{
+            .t = t_cur,
+            .interp_coords = lagomath.initVec3(F, w_win, hit_u, hit_v),
+            .geometric_normal = ray_mod.vec3Cross(e1_win, e2_win),
+            .mesh_blas = blas,
+            .elem_idx = leaf.elem_idx[hit_lane],
+        };
     }
 }
 
@@ -381,9 +697,9 @@ fn traverseBvh4Octant(
     const rdx4: Vec4F = @splat(inv_dir[0]);
     const rdy4: Vec4F = @splat(inv_dir[1]);
     const rdz4: Vec4F = @splat(inv_dir[2]);
-    const ox_rdx4: Vec4F = @splat(origin[0] * inv_dir[0]);
-    const oy_rdy4: Vec4F = @splat(origin[1] * inv_dir[1]);
-    const oz_rdz4: Vec4F = @splat(origin[2] * inv_dir[2]);
+    const neg_ox_rdx4: Vec4F = @splat(-(origin[0] * inv_dir[0]));
+    const neg_oy_rdy4: Vec4F = @splat(-(origin[1] * inv_dir[1]));
+    const neg_oz_rdz4: Vec4F = @splat(-(origin[2] * inv_dir[2]));
 
     var node_stack: [max_bvh4_stack]u32 = undefined;
     var dist_stack: [max_bvh4_stack]F = undefined;
@@ -403,12 +719,12 @@ fn traverseBvh4Octant(
             const bz_lo = if (pos_z) node.zmin else node.zmax;
             const bz_hi = if (pos_z) node.zmax else node.zmin;
 
-            const tx1 = bx_lo * rdx4 - ox_rdx4;
-            const ty1 = by_lo * rdy4 - oy_rdy4;
-            const tz1 = bz_lo * rdz4 - oz_rdz4;
-            const tx2 = bx_hi * rdx4 - ox_rdx4;
-            const ty2 = by_hi * rdy4 - oy_rdy4;
-            const tz2 = bz_hi * rdz4 - oz_rdz4;
+            const tx1 = @mulAdd(Vec4F, bx_lo, rdx4, neg_ox_rdx4);
+            const ty1 = @mulAdd(Vec4F, by_lo, rdy4, neg_oy_rdy4);
+            const tz1 = @mulAdd(Vec4F, bz_lo, rdz4, neg_oz_rdz4);
+            const tx2 = @mulAdd(Vec4F, bx_hi, rdx4, neg_ox_rdx4);
+            const ty2 = @mulAdd(Vec4F, by_hi, rdy4, neg_oy_rdy4);
+            const tz2 = @mulAdd(Vec4F, bz_hi, rdz4, neg_oz_rdz4);
 
             const tmin = @max(@max(zero4, tx1), @max(ty1, tz1));
             const tmax = @min(@min(tx2, t4), @min(ty2, tz2));
@@ -425,10 +741,10 @@ fn traverseBvh4Octant(
             const c1 = node.child[l1];
             const c0 = node.child[l0];
 
-            const h3 = ((hit_mask >> l3) & 1) != 0 and c3 != invalid_child;
-            const h2 = ((hit_mask >> l2) & 1) != 0 and c2 != invalid_child;
-            const h1 = ((hit_mask >> l1) & 1) != 0 and c1 != invalid_child;
-            const h0 = ((hit_mask >> l0) & 1) != 0 and c0 != invalid_child;
+            const h3 = ((hit_mask >> l3) & 1) != 0;
+            const h2 = ((hit_mask >> l2) & 1) != 0;
+            const h1 = ((hit_mask >> l1) & 1) != 0;
+            const h0 = ((hit_mask >> l0) & 1) != 0;
 
             if (h3) {
                 if (h0) {
@@ -482,8 +798,15 @@ fn traverseBvh4Octant(
             }
         }
 
-        const leaf_idx = node_idx & ~leaf_bit;
-        leaf_fn(leaf_ctx, leaf_ranges[leaf_idx], &t_cur);
+        const inline_cnt: u32 = (node_idx >> 28) & 7;
+        const range: LeafRange = if (inline_cnt != 0)
+            .{
+                .first_elem = node_idx & 0x0FFF_FFFF,
+                .elem_count = inline_cnt,
+            }
+        else
+            leaf_ranges[node_idx & 0x0FFF_FFFF];
+        leaf_fn(leaf_ctx, range, &t_cur);
         t4 = @splat(t_cur);
 
         while (true) {
@@ -791,7 +1114,7 @@ fn buildSubtreeBinnedSah(
     while (sp > 0) {
         sp -= 1;
         const task = stack[sp];
-        if (task.count <= types.max_elements_per_leaf) {
+        if (task.count <= 2) {
             continue;
         }
 
@@ -1039,7 +1362,7 @@ fn buildSubtreeIntoSlice(
     while (sp > 0) {
         sp -= 1;
         const task = stack[sp];
-        if (task.count <= types.max_elements_per_leaf) {
+        if (task.count <= 2) {
             continue;
         }
 
@@ -1360,6 +1683,7 @@ fn collapseToBvh4(
     local_alloc: std.mem.Allocator,
     bin_nodes: []const BinNode,
     bvh4_out: *std.ArrayList(Bvh4Node),
+    bvh4_bin_children_out: *std.ArrayList([4]u32),
     leaf_ranges_out: *std.ArrayList(LeafRange),
 ) !bool {
     if (bin_nodes.len == 0) {
@@ -1379,6 +1703,10 @@ fn collapseToBvh4(
     };
 
     try bvh4_out.append(local_alloc, .{});
+    try bvh4_bin_children_out.append(
+        local_alloc,
+        .{ invalid_child, invalid_child, invalid_child, invalid_child },
+    );
     var stack: [max_bvh4_stack]CollapseTask = undefined;
     var sp: usize = 0;
     stack[sp] = .{ .bvh4_idx = 0, .bin_idx = 0 };
@@ -1414,7 +1742,13 @@ fn collapseToBvh4(
         }
 
         var node4 = Bvh4Node{};
-        var child_aabbs: [4]AABB = .{ AABB.initEmpty(), AABB.initEmpty(), AABB.initEmpty(), AABB.initEmpty() };
+        var bin_ch: [4]u32 = .{ invalid_child, invalid_child, invalid_child, invalid_child };
+        var child_aabbs: [4]AABB = .{
+            AABB.initEmpty(),
+            AABB.initEmpty(),
+            AABB.initEmpty(),
+            AABB.initEmpty(),
+        };
         var xmin: [4]F = .{ std.math.inf(F), std.math.inf(F), std.math.inf(F), std.math.inf(F) };
         var xmax: [4]F = .{
             -std.math.inf(F),
@@ -1431,7 +1765,7 @@ fn collapseToBvh4(
             const b_idx = children[lane];
             const bn = bin_nodes[b_idx];
             child_aabbs[lane] = bn.bounding_box;
-            node4.bin_child[lane] = b_idx;
+            bin_ch[lane] = b_idx;
 
             xmin[lane] = bn.bounding_box.corner_min[0];
             xmax[lane] = bn.bounding_box.corner_max[0];
@@ -1441,15 +1775,25 @@ fn collapseToBvh4(
             zmax[lane] = bn.bounding_box.corner_max[2];
 
             if (bn.isLeaf()) {
-                const leaf_id: u32 = @intCast(leaf_ranges_out.items.len);
-                try leaf_ranges_out.append(local_alloc, .{
-                    .first_elem = bn.left_or_first,
-                    .elem_count = bn.elem_count,
-                });
-                node4.child[lane] = leaf_bit | leaf_id;
+                if (bn.elem_count <= 7 and bn.left_or_first < (1 << 28)) {
+                    node4.child[lane] = leaf_bit |
+                        (@as(u32, bn.elem_count) << 28) |
+                        bn.left_or_first;
+                } else {
+                    const leaf_id: u32 = @intCast(leaf_ranges_out.items.len);
+                    try leaf_ranges_out.append(local_alloc, .{
+                        .first_elem = bn.left_or_first,
+                        .elem_count = bn.elem_count,
+                    });
+                    node4.child[lane] = leaf_bit | leaf_id;
+                }
             } else {
                 const next_bvh4: u32 = @intCast(bvh4_out.items.len);
                 try bvh4_out.append(local_alloc, .{});
+                try bvh4_bin_children_out.append(
+                    local_alloc,
+                    .{ invalid_child, invalid_child, invalid_child, invalid_child },
+                );
                 node4.child[lane] = next_bvh4;
                 stack[sp] = .{ .bvh4_idx = next_bvh4, .bin_idx = b_idx };
                 sp += 1;
@@ -1464,9 +1808,134 @@ fn collapseToBvh4(
         node4.zmax = zmax;
         node4.perm = computeOctantPerm(child_aabbs, count);
         bvh4_out.items[task.bvh4_idx] = node4;
+        bvh4_bin_children_out.items[task.bvh4_idx] = bin_ch;
     }
 
     return false;
+}
+
+fn buildFlatTri3Buffer(
+    outer_alloc: std.mem.Allocator,
+    local_alloc: std.mem.Allocator,
+    bvh4_nodes: []const Bvh4Node,
+    leaf_ranges: []const LeafRange,
+    leaf_coords: []const F,
+) ![]align(32) [bvh4_block_bytes]u8 {
+    if (bvh4_nodes.len == 0) {
+        return &.{};
+    }
+
+    // Pass 1: prefix-sum block count for each Bvh4Node + its inline Tri4Leaf children.
+    const node_offsets = try local_alloc.alloc(u32, bvh4_nodes.len);
+    var total_blocks: usize = 0;
+    for (bvh4_nodes, 0..) |node, nn| {
+        node_offsets[nn] = @intCast(total_blocks);
+        total_blocks += bvh4_node_blocks;
+        for (0..4) |lane| {
+            const ch = node.child[lane];
+            if (ch == invalid_child) {
+                continue;
+            }
+            if ((ch & leaf_bit) != 0) {
+                const inline_cnt: u32 = (ch >> 28) & 7;
+                const elem_count: u32 = if (inline_cnt != 0)
+                    inline_cnt
+                else
+                    leaf_ranges[ch & 0x0FFF_FFFF].elem_count;
+                if (elem_count > 4) {
+                    return &.{};
+                }
+                total_blocks += tri4_leaf_blocks;
+            }
+        }
+    }
+
+    if (total_blocks >= (1 << 31)) {
+        return &.{};
+    }
+
+    // Single flat allocation for all nodes + interleaved leaves.
+    const flat = try outer_alloc.alignedAlloc(
+        [bvh4_block_bytes]u8,
+        std.mem.Alignment.fromByteUnits(32),
+        total_blocks,
+    );
+
+    // Pass 2: write each Bvh4Node immediately followed by its Tri4Leaf children.
+    for (bvh4_nodes, 0..) |src_node, nn| {
+        const base_block = node_offsets[nn];
+        var dst_node = src_node;
+        var leaf_block: u32 = base_block + @as(u32, @intCast(bvh4_node_blocks));
+
+        for (0..4) |lane| {
+            const ch = src_node.child[lane];
+            if (ch == invalid_child) {
+                continue;
+            }
+            if ((ch & leaf_bit) != 0) {
+                const inline_cnt: u32 = (ch >> 28) & 7;
+                const first_elem: u32 = if (inline_cnt != 0)
+                    ch & 0x0FFF_FFFF
+                else
+                    leaf_ranges[ch & 0x0FFF_FFFF].first_elem;
+                const elem_count: u32 = if (inline_cnt != 0)
+                    inline_cnt
+                else
+                    leaf_ranges[ch & 0x0FFF_FFFF].elem_count;
+
+                var leaf = Tri4Leaf{};
+                var v0x: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var v0y: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var v0z: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e1x: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e1y: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e1z: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e2x: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e2y: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+                var e2z: [4]F = .{ 0.0, 0.0, 0.0, 0.0 };
+
+                for (0..elem_count) |kk| {
+                    const elem_pos = first_elem + @as(u32, @intCast(kk));
+                    const c_base = @as(usize, elem_pos) * 9;
+                    const ax = leaf_coords[c_base + 0];
+                    const ay = leaf_coords[c_base + 1];
+                    const az = leaf_coords[c_base + 2];
+                    v0x[kk] = ax;
+                    v0y[kk] = ay;
+                    v0z[kk] = az;
+                    e1x[kk] = leaf_coords[c_base + 3] - ax;
+                    e1y[kk] = leaf_coords[c_base + 4] - ay;
+                    e1z[kk] = leaf_coords[c_base + 5] - az;
+                    e2x[kk] = leaf_coords[c_base + 6] - ax;
+                    e2y[kk] = leaf_coords[c_base + 7] - ay;
+                    e2z[kk] = leaf_coords[c_base + 8] - az;
+                    leaf.elem_idx[kk] = elem_pos;
+                }
+                leaf.v0x = v0x;
+                leaf.v0y = v0y;
+                leaf.v0z = v0z;
+                leaf.e1x = e1x;
+                leaf.e1y = e1y;
+                leaf.e1z = e1z;
+                leaf.e2x = e2x;
+                leaf.e2y = e2y;
+                leaf.e2z = e2z;
+                leaf.valid_mask = (@as(u32, 1) << @intCast(elem_count)) - 1;
+
+                const leaf_dst: *Tri4Leaf = @ptrCast(&flat[leaf_block]);
+                leaf_dst.* = leaf;
+                dst_node.child[lane] = leaf_bit | leaf_block;
+                leaf_block += @as(u32, @intCast(tri4_leaf_blocks));
+            } else {
+                dst_node.child[lane] = node_offsets[ch];
+            }
+        }
+
+        const node_dst: *Bvh4Node = @ptrCast(&flat[base_block]);
+        node_dst.* = dst_node;
+    }
+
+    return flat;
 }
 
 pub fn buildSingleBlas(
@@ -1533,11 +2002,13 @@ pub fn buildSingleBlas(
     optimizeBinaryTree(bin_nodes_list.items, 2);
 
     var bvh4_list: std.ArrayList(Bvh4Node) = .empty;
+    var bvh4_bin_ch_list: std.ArrayList([4]u32) = .empty;
     var leaf_ranges_list: std.ArrayList(LeafRange) = .empty;
     const root_is_leaf = try collapseToBvh4(
         local_alloc,
         bin_nodes_list.items,
         &bvh4_list,
+        &bvh4_bin_ch_list,
         &leaf_ranges_list,
     );
 
@@ -1545,6 +2016,8 @@ pub fn buildSingleBlas(
     errdefer outer_alloc.free(bin_nodes);
     const bvh4_nodes = try outer_alloc.dupe(Bvh4Node, bvh4_list.items);
     errdefer outer_alloc.free(bvh4_nodes);
+    const bvh4_bin_children = try outer_alloc.dupe([4]u32, bvh4_bin_ch_list.items);
+    errdefer outer_alloc.free(bvh4_bin_children);
     const leaf_ranges = try outer_alloc.dupe(LeafRange, leaf_ranges_list.items);
     errdefer outer_alloc.free(leaf_ranges);
 
@@ -1591,9 +2064,20 @@ pub fn buildSingleBlas(
         );
     }
 
+    var bvh4_flat: []align(32) [bvh4_block_bytes]u8 = &.{};
+    errdefer if (bvh4_flat.len > 0) outer_alloc.free(bvh4_flat);
     var leaf_tri3_packs: []bvh_simd.Tri3LeafPack = &.{};
     var leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{};
-    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3) {
+    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and !root_is_leaf) {
+        bvh4_flat = try buildFlatTri3Buffer(
+            outer_alloc,
+            local_alloc,
+            bvh4_nodes,
+            leaf_ranges,
+            leaf_coords,
+        );
+    }
+    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and bvh4_flat.len == 0) {
         var total_packs: usize = 0;
         for (leaf_ranges) |*range| {
             range.pack_first = @intCast(total_packs);
@@ -1636,6 +2120,8 @@ pub fn buildSingleBlas(
     return .{
         .bin_nodes = bin_nodes,
         .bvh4_nodes = bvh4_nodes,
+        .bvh4_bin_children = bvh4_bin_children,
+        .bvh4_flat = bvh4_flat,
         .leaf_ranges = leaf_ranges,
         .elem_order = elem_order,
         .leaf_coords = leaf_coords,
