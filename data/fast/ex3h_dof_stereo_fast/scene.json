@@ -1,0 +1,105 @@
+{
+  "image_width": 128,
+  "image_height": 96,
+  "frame_count": 1,
+  "samples": 4,
+  "min_samples": 1,
+  "adaptive_error_threshold": 0.0,
+  "shading": 1,
+  "texture_sampler": 0,
+  "max_depth": 15,
+  "min_refractive_depth": 4,
+  "refractive_index": 1.0003,
+  "background_color": [
+    0.7,
+    0.7,
+    0.7
+  ],
+  "grayscale": false,
+  "cameras": [
+    {
+      "center": [
+        -0.15,
+        0.0,
+        -0.1
+      ],
+      "pixel_00_center": [
+        -0.28286384569311734,
+        0.21354927665716164,
+        -1.2385723425945159
+      ],
+      "pixel_spacing": [
+        0.0044545487510727145,
+        -0.0,
+        0.0006074384660553703,
+        -0.0,
+        -0.004495774245413929,
+        -0.0
+      ],
+      "defocus_disc": [
+        0.0,
+        -0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "center": [
+        0.0,
+        0.0,
+        -0.1
+      ],
+      "pixel_00_center": [
+        -0.28286384569311734,
+        0.21159106567595395,
+        -1.2
+      ],
+      "pixel_spacing": [
+        0.0044545487510727145,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0044545487510727145,
+        -0.0
+      ],
+      "defocus_disc": [
+        0.019200571421039342,
+        0.0,
+        0.0,
+        0.0,
+        0.019200571421039342,
+        0.0
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "element_count": 24,
+      "nodes_per_element": 4,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_0_coords.bin",
+      "normals_file": "mesh_0_normals.bin",
+      "colors_file": "mesh_0_colors.bin"
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 4,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_1_coords.bin",
+      "normals_file": "mesh_1_normals.bin",
+      "colors_file": "mesh_1_colors.bin"
+    }
+  ]
+}

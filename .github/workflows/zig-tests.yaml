@@ -1,0 +1,59 @@
+name: Zig Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout feebee-ray-tracer
+        uses: actions/checkout@v4
+        with:
+          path: feebee-ray-tracer
+
+      - name: Checkout lagomath sibling dependency
+        uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/lagomath
+          path: lagomath
+
+      - name: Zig Setup
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Check Zig formatting
+        working-directory: feebee-ray-tracer
+        run: zig fmt --check build.zig build.zig.zon src
+
+      - name: Compile all Zig demos (f64 and f32)
+        working-directory: feebee-ray-tracer
+        run: |
+          zig build demos-check -Doptimize=Debug -Dprecision=f64
+          zig build demos-check -Doptimize=Debug -Dprecision=f32
+
+      - name: Run unit tests (f64 and f32)
+        working-directory: feebee-ray-tracer
+        run: |
+          zig build test-unit -Doptimize=Debug -Dprecision=f64
+          zig build test-unit -Doptimize=Debug -Dprecision=f32
+
+      - name: Run fast C++ parity suite (ReleaseSafe, f64)
+        working-directory: feebee-ray-tracer
+        run: zig build test-fast -Doptimize=ReleaseSafe -Dprecision=f64
+
+      - name: Run quickstart demo smoke check
+        working-directory: feebee-ray-tracer
+        run: |
+          zig build demo00-quickstart -Doptimize=Debug
+          test -f out/demo00_quickstart/rtimage_0_cam0.bmp
