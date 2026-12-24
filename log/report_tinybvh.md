@@ -60,3 +60,24 @@ TinyBVH's C API ([tiny_bvh_c.h](file:///home/lloydf/feebee-ray-tracer/vendor/tin
 3. **Indirect C callback per primitive:** Invokes a `tbvh_intersect_fn` function pointer per leaf element, preventing inlining and complicating `RayProjectionBasis` reuse.
 
 **Conclusion:** Native Zig `tinycurvebvh` is the right default for both linear and curved elements (with `.tinybvh` available per-mesh for `tri3` when maximum triangle-only throughput is needed). The remaining ~1.29× `tri3` gap vs `tinybvh(c)` is primarily LLVM `@Vector(4, f64)` codegen vs hand-tuned AVX2 intrinsics in `tiny_bvh_x86_double.h`.
+
+---
+
+## 5. Exact BVH4 Parity & Cache-Line Alignment Follow-Up (`tri3`)
+
+To confirm whether tree-construction differences explained the remaining gap vs `tinybvh(c)`, `tinycurvebvh` was updated to match TinyBVH's `BVH4_CPU_DOUBLE` pipeline on `tri3`:
+
+1. **Exact binary SAH build:** Removed `aabb_min_buffer` padding on `tri3`, switched `tri3` centroids to AABB center `(bmin + bmax) * 0.5`, binned over `node.bounding_box` with half-area SAH cost + `forcedSplitNode`, split to `max_leaf_elems = 1`, and skipped `optimizeBinaryTree` on `tri3`.
+2. **Bottom-up 4-slot DP collapse:** Replaced greedy largest-area expansion in `collapseToBvh4` with TinyBVH's bottom-up dynamic programming (`cost`, `dist`, `l_quads`, `decodeWalkBvh4`).
+3. **DFS subtree-contiguous flat layout + 64-byte alignment:** Updated `buildFlatTri3Buffer` to emit `Bvh4Node` + `Tri4Leaf` blocks in 2-sweep DFS subtree-contiguous order (`BlockLayout`), padded `Bvh4Node` to 256 B with 64-byte `bvh4_flat` blocks and 64-byte aligned traversal stacks, and dropped the redundant `@abs(det) > eps4` check in `traverseBvh4OctantTri3`.
+
+### Verification & Benchmark (`tri3`, `geom_1e5`, 100,352 tris, 1T, 512×320, 4 spp, `f64`, ReleaseFast, median of 5 runs)
+
+- **Exact tree parity:** Verified by unit test (`tinycurvebvh matches tinybvh C node count on tri3 grid` in [test_unit.zig](file:///home/lloydf/feebee-ray-tracer/src/test_unit.zig)): both produce **11,605** interior BVH4 nodes (**44,356** total MBVH4 nodes including leaves) on `geom_1e5`.
+
+| Backend | Interior Nodes | Total MBVH4 Nodes | BVH Build | Render | Total | Throughput | `mean_px` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tinycurve` (exact DP + 64B aligned) | 11,605 | 44,356 | 59.34 ms | 0.0788 s | 0.1393 s | 8.32 M/s | 0.500000 |
+| `tinybvh(c)` (`BVH4_CPU_DOUBLE`) | 11,605 | 44,356 | 41.18 ms | 0.0615 s | 0.1037 s | 10.66 M/s | 0.500000 |
+
+- **Result:** With the **exact same BVH**, the render gap sits at **1.28×** (`0.0788 s` vs `0.0615 s`), confirming that tree topology is no longer a factor and the remaining difference is strictly portable Zig `@Vector(4, f64)` codegen vs hand-written AVX2 intrinsics in `tiny_bvh_x86_double.h`.
