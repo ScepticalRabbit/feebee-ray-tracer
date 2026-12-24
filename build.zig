@@ -75,11 +75,8 @@ pub fn build(b: *std.Build) void {
     };
 
     const build_options_module = createBuildOptionsModule(b, options);
-    const lagomath_dep = b.dependency("lagomath", .{
-        .target = target,
-        .optimize = optimize,
-    });
-    const lagomath_module = lagomath_dep.module("lagomath");
+    const luca_module = lucaModule(b, target, optimize, options);
+    const lagomath_module = luca_module.import_table.get("lagomath").?;
 
     const feebee_module = b.addModule("feebee", .{
         .root_source_file = b.path("src/feebee/zig/feebee.zig"),
@@ -87,6 +84,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
+            .{ .name = "luca", .module = luca_module },
             .{ .name = "lagomath", .module = lagomath_module },
         },
     });
@@ -227,6 +225,21 @@ pub fn build(b: *std.Build) void {
         "Build zig-out/bin/bench-geom",
     );
     bench_geom_step.dependOn(&install_bench_geom.step);
+}
+
+fn lucaModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    options: buildoptions.Options,
+) *std.Build.Module {
+    return b.dependency("luca", .{
+        .target = target,
+        .optimize = optimize,
+        .precision = options.precision,
+        .simd = options.simd,
+        .@"simd-vector-width" = options.simd_vector_width,
+    }).module("luca");
 }
 
 fn createBuildOptionsModule(
