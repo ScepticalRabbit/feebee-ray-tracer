@@ -5,9 +5,9 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 
 // --------------------------------------------------------------------------------------
@@ -60,14 +60,14 @@ pub const Quad4LeafPack = struct {
 // Public Entry-Point Functions
 // --------------------------------------------------------------------------------------
 
-pub inline fn usesSimdLeaf(elem_type: meshtypes.ElementType) bool {
+pub inline fn usesSimdLeaf(elem_type: luca.MeshType) bool {
     if (comptime buildconfig.simd_leaf == .off) {
         return false;
     }
     return elem_type == .tri3;
 }
 
-pub inline fn leafMaxElements(elem_type: meshtypes.ElementType) usize {
+pub inline fn leafMaxElements(elem_type: luca.MeshType) usize {
     if (comptime buildconfig.simd_leaf == .inner8) {
         if (elem_type == .tri3) {
             return 8;

@@ -5,7 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
@@ -116,13 +116,13 @@ pub inline fn intersectTri3Pack(
     const u_win = u_arr[win_lane];
     const v_win = v_arr[win_lane];
     const w_win = 1.0 - u_win - v_win;
-    const e0_win = lagomath.initVec3(
+    const e0_win = lm.initVec3(
         F,
         e0x_arr[win_lane],
         e0y_arr[win_lane],
         e0z_arr[win_lane],
     );
-    const e2_win = lagomath.initVec3(
+    const e2_win = lm.initVec3(
         F,
         e2x_arr[win_lane],
         e2y_arr[win_lane],
@@ -130,7 +130,7 @@ pub inline fn intersectTri3Pack(
     );
     best_hit.* = .{
         .t = win_t,
-        .interp_coords = lagomath.initVec3(F, w_win, u_win, v_win),
+        .interp_coords = lm.initVec3(F, w_win, u_win, v_win),
         .geometric_normal = ray_mod.vec3Cross(e0_win, e2_win),
         .mesh_blas = mesh_blas,
         .elem_idx = @as(usize, pack.base_elem_idx) + win_lane,
@@ -242,25 +242,25 @@ pub inline fn intersectQuad4Pack(
         const lane: usize = @intCast(@ctz(bits));
         bits &= bits - 1;
 
-        const rel_bl = lagomath.initVec3(
+        const rel_bl = lm.initVec3(
             F,
             rblx_arr[lane],
             rbly_arr[lane],
             rblz_arr[lane],
         );
-        const rel_br = lagomath.initVec3(
+        const rel_br = lm.initVec3(
             F,
             rbrx_arr[lane],
             rbry_arr[lane],
             rbrz_arr[lane],
         );
-        const edge_left = lagomath.initVec3(
+        const edge_left = lm.initVec3(
             F,
             elx_arr[lane],
             ely_arr[lane],
             elz_arr[lane],
         );
-        const edge_right = lagomath.initVec3(
+        const edge_right = lm.initVec3(
             F,
             erx_arr[lane],
             ery_arr[lane],
@@ -301,19 +301,19 @@ pub inline fn intersectQuad4Pack(
         return;
     }
 
-    const el_win = lagomath.initVec3(
+    const el_win = lm.initVec3(
         F,
         elx_arr[win_lane],
         ely_arr[win_lane],
         elz_arr[win_lane],
     );
-    const er_win = lagomath.initVec3(
+    const er_win = lm.initVec3(
         F,
         erx_arr[win_lane],
         ery_arr[win_lane],
         erz_arr[win_lane],
     );
-    const et_win = lagomath.initVec3(
+    const et_win = lm.initVec3(
         F,
         etx_arr[win_lane],
         ety_arr[win_lane],
@@ -323,7 +323,7 @@ pub inline fn intersectQuad4Pack(
     const dv = vec3Lerp(el_win, er_win, win_u);
     best_hit.* = .{
         .t = local_best_t,
-        .interp_coords = lagomath.initVec3(
+        .interp_coords = lm.initVec3(
             F,
             2.0 * win_u - 1.0,
             2.0 * win_v - 1.0,

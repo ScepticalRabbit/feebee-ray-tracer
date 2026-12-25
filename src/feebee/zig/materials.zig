@@ -6,7 +6,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
@@ -118,7 +118,7 @@ pub inline fn applyAbsorption(
     absorption: Vec3F,
     path_length: F,
 ) void {
-    const trans = lagomath.initVec3(
+    const trans = lm.initVec3(
         F,
         @exp(-absorption.vec[0] * path_length),
         @exp(-absorption.vec[1] * path_length),
@@ -174,13 +174,13 @@ pub fn shadeDiffuse(
     const sign: F = std.math.copysign(@as(F, 1.0), normal_shade.vec[2]);
     const a_val: F = -1.0 / (sign + normal_shade.vec[2]);
     const b_val: F = normal_shade.vec[0] * normal_shade.vec[1] * a_val;
-    const basis_1 = lagomath.initVec3(
+    const basis_1 = lm.initVec3(
         F,
         1.0 + sign * normal_shade.vec[0] * normal_shade.vec[0] * a_val,
         sign * b_val,
         -sign * normal_shade.vec[0],
     );
-    const basis_2 = lagomath.initVec3(
+    const basis_2 = lm.initVec3(
         F,
         b_val,
         sign + normal_shade.vec[1] * normal_shade.vec[1] * a_val,

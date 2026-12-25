@@ -6,13 +6,13 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec2F = buildconfig.Vec2F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
@@ -45,11 +45,11 @@ pub const RaySlabData = struct {
     t_hi: F,
 };
 
-pub fn ElemKernel(comptime elem_type: meshtypes.ElementType, comptime BlasT: type) type {
+pub fn ElemKernel(comptime elem_type: luca.MeshType, comptime BlasT: type) type {
     const HitT = ClosestHit(BlasT);
     return struct {
-        pub const element_type: meshtypes.ElementType = elem_type;
-        pub const nodes_num: usize = elem_type.nodesPerElem();
+        pub const element_type: luca.MeshType = elem_type;
+        pub const nodes_num: usize = elem_type.getNodesNum();
         pub const coords_per_elem: usize = nodes_num * types.node_coords_dim;
         pub const is_curved: bool = (elem_type == .tri6 or
             elem_type == .quad8 or
@@ -69,7 +69,7 @@ pub fn ElemKernel(comptime elem_type: meshtypes.ElementType, comptime BlasT: typ
             best_hit: *HitT,
         ) void {
             switch (elem_type) {
-                .tri3 => intersectTri3Closest(
+                .tri3, .tri3opt => intersectTri3Closest(
                     BlasT,
                     ray,
                     mesh_blas,
@@ -151,35 +151,35 @@ const newton_iter_max: usize = 30;
 const guess_damping_alpha: F = 0.90;
 
 const uv_nodes_quad8 = [8]Vec2F{
-    lagomath.initVec2(F, -1.0, -1.0),
-    lagomath.initVec2(F, 1.0, -1.0),
-    lagomath.initVec2(F, 1.0, 1.0),
-    lagomath.initVec2(F, -1.0, 1.0),
-    lagomath.initVec2(F, 0.0, -1.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, -1.0, 0.0),
+    lm.initVec2(F, -1.0, -1.0),
+    lm.initVec2(F, 1.0, -1.0),
+    lm.initVec2(F, 1.0, 1.0),
+    lm.initVec2(F, -1.0, 1.0),
+    lm.initVec2(F, 0.0, -1.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, -1.0, 0.0),
 };
 
 const uv_nodes_quad9 = [9]Vec2F{
-    lagomath.initVec2(F, -1.0, -1.0),
-    lagomath.initVec2(F, 1.0, -1.0),
-    lagomath.initVec2(F, 1.0, 1.0),
-    lagomath.initVec2(F, -1.0, 1.0),
-    lagomath.initVec2(F, 0.0, -1.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, -1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 0.0),
+    lm.initVec2(F, -1.0, -1.0),
+    lm.initVec2(F, 1.0, -1.0),
+    lm.initVec2(F, 1.0, 1.0),
+    lm.initVec2(F, -1.0, 1.0),
+    lm.initVec2(F, 0.0, -1.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, -1.0, 0.0),
+    lm.initVec2(F, 0.0, 0.0),
 };
 
 const uv_nodes_tri6 = [6]Vec2F{
-    lagomath.initVec2(F, 0.0, 0.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, 0.5, 0.0),
-    lagomath.initVec2(F, 0.5, 0.5),
-    lagomath.initVec2(F, 0.0, 0.5),
+    lm.initVec2(F, 0.0, 0.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, 0.5, 0.0),
+    lm.initVec2(F, 0.5, 0.5),
+    lm.initVec2(F, 0.0, 0.5),
 };
 
 const edge_nodes_quad = [4][3]usize{
@@ -204,8 +204,8 @@ pub inline fn initRaySlabData(ray: ray_mod.Ray) RaySlabData {
     const inv_y = safeInvDir(ray.direction.vec[1]);
     const inv_z = safeInvDir(ray.direction.vec[2]);
     return .{
-        .inv_dir = lagomath.initVec3(F, inv_x, inv_y, inv_z),
-        .neg_orig_inv_dir = lagomath.initVec3(
+        .inv_dir = lm.initVec3(F, inv_x, inv_y, inv_z),
+        .neg_orig_inv_dir = lm.initVec3(
             F,
             -ray.origin.vec[0] * inv_x,
             -ray.origin.vec[1] * inv_y,
@@ -256,14 +256,14 @@ pub inline fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
     const ez_z = ez.vec[2];
     if (@abs(ez_x) < 0.9) {
         const inv_len: F = 1.0 / @sqrt(ez_y * ez_y + ez_z * ez_z);
-        const ex = lagomath.initVec3(F, 0.0, ez_z * inv_len, -ez_y * inv_len);
+        const ex = lm.initVec3(F, 0.0, ez_z * inv_len, -ez_y * inv_len);
         return .{
             .ex = ex,
             .ey = ray_mod.vec3Cross(ez, ex),
         };
     } else {
         const inv_len: F = 1.0 / @sqrt(ez_x * ez_x + ez_z * ez_z);
-        const ex = lagomath.initVec3(F, -ez_z * inv_len, 0.0, ez_x * inv_len);
+        const ex = lm.initVec3(F, -ez_z * inv_len, 0.0, ez_x * inv_len);
         return .{
             .ex = ex,
             .ey = ray_mod.vec3Cross(ez, ex),
@@ -313,7 +313,7 @@ inline fn intersectTri3Closest(
     const bary_w = 1.0 - bary_u - bary_v;
     best_hit.* = .{
         .t = t_val,
-        .interp_coords = lagomath.initVec3(F, bary_w, bary_u, bary_v),
+        .interp_coords = lm.initVec3(F, bary_w, bary_u, bary_v),
         .geometric_normal = ray_mod.vec3Cross(edge0, edge2),
         .mesh_blas = mesh_blas,
         .elem_idx = elem_idx,
@@ -434,7 +434,7 @@ inline fn intersectQuad4Closest(
     const dv = vec3Lerp(edge_left, edge_right, best_u);
     best_hit.* = .{
         .t = local_best_t,
-        .interp_coords = lagomath.initVec3(
+        .interp_coords = lm.initVec3(
             F,
             2.0 * best_u - 1.0,
             2.0 * best_v - 1.0,
@@ -522,16 +522,16 @@ pub fn intersectCurvedElem(
     }
 
     const interp = switch (N) {
-        6 => lagomath.initVec3(
+        6 => lm.initVec3(
             F,
             out_gh.vec[0],
             out_gh.vec[1],
             1.0 - out_gh.vec[0] - out_gh.vec[1],
         ),
-        8 => lagomath.initVec3(F, out_gh.vec[0], out_gh.vec[1], 0.0),
+        8 => lm.initVec3(F, out_gh.vec[0], out_gh.vec[1], 0.0),
         // Stage 1 parity note: matches C++ rtrayintersection.cpp line 947 verbatim
         // (`eta + 1.0`; logged in `logs/bugs_cpp.md`).
-        9 => lagomath.initVec3(F, out_gh.vec[0], out_gh.vec[1] + 1.0, 0.0),
+        9 => lm.initVec3(F, out_gh.vec[0], out_gh.vec[1] + 1.0, 0.0),
         else => @compileError("Unsupported curved element node count"),
     };
 
@@ -702,7 +702,7 @@ fn finalizeClosestHitConcrete(
     hit_out.thickness = win_blas.thickness;
     switch (win_blas.element_type) {
         inline else => |elem_type| overwriteHitElem(
-            elem_type.nodesPerElem(),
+            elem_type.getNodesNum(),
             @TypeOf(win_blas.*),
             win_blas,
             best_hit.elem_idx,
@@ -1009,7 +1009,7 @@ fn barycentricTest2D(
     const bv = (d11 * d20 - d01 * d21) / denom;
     const bw = (d00 * d21 - d01 * d20) / denom;
     const bu = 1.0 - bv - bw;
-    bary_out.* = lagomath.initVec3(F, bu, bv, bw);
+    bary_out.* = lm.initVec3(F, bu, bv, bw);
     return (bu >= 0.0) and (bv >= 0.0) and (bw >= 0.0);
 }
 
@@ -1114,7 +1114,7 @@ fn computeInitialGuess(
     var proj: [N]Vec2F = undefined;
     for (0..N) |ii| {
         const rel = nodes[ii].sub(ray.origin);
-        proj[ii] = lagomath.initVec2(F, rel.dot(basis.ex), rel.dot(basis.ey));
+        proj[ii] = lm.initVec2(F, rel.dot(basis.ex), rel.dot(basis.ey));
     }
 
     const winding = computeWinding(N, &proj);
@@ -1219,7 +1219,7 @@ fn solveLinear3x3Cols(col0: Vec3F, col1: Vec3F, col2: Vec3F, rhs: Vec3F) ?Vec3F 
     const x0 = rhs.dot(c1_x_c2) * inv_det;
     const x1 = rhs.dot(ray_mod.vec3Cross(col2, col0)) * inv_det;
     const x2 = rhs.dot(ray_mod.vec3Cross(col0, col1)) * inv_det;
-    return lagomath.initVec3(F, x0, x1, x2);
+    return lm.initVec3(F, x0, x1, x2);
 }
 
 fn overwriteHitElem(

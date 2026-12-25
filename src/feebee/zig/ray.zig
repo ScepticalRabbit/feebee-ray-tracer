@@ -5,7 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
@@ -31,7 +31,7 @@ pub inline fn rayAtT(t_val: F, ray: Ray) Vec3F {
 }
 
 pub inline fn vec3Cross(vec_a: Vec3F, vec_b: Vec3F) Vec3F {
-    return lagomath.initVec3(
+    return lm.initVec3(
         F,
         vec_a.vec[1] * vec_b.vec[2] - vec_a.vec[2] * vec_b.vec[1],
         vec_a.vec[2] * vec_b.vec[0] - vec_a.vec[0] * vec_b.vec[2],
@@ -46,7 +46,7 @@ pub inline fn vec3Dot(vec_a: Vec3F, vec_b: Vec3F) F {
 }
 
 pub inline fn vec3Hadamard(vec_a: Vec3F, vec_b: Vec3F) Vec3F {
-    return lagomath.initVec3(
+    return lm.initVec3(
         F,
         vec_a.vec[0] * vec_b.vec[0],
         vec_a.vec[1] * vec_b.vec[1],
@@ -87,7 +87,7 @@ pub inline fn vec3StableNormalized(vec_in: Vec3F) Vec3F {
 }
 
 pub inline fn vec3Negate(vec_in: Vec3F) Vec3F {
-    return lagomath.initVec3(F, -vec_in.vec[0], -vec_in.vec[1], -vec_in.vec[2]);
+    return lm.initVec3(F, -vec_in.vec[0], -vec_in.vec[1], -vec_in.vec[2]);
 }
 
 pub inline fn concentricDiskSample(a_val: F, b_val: F) [2]F {

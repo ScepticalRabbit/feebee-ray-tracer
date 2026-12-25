@@ -7,15 +7,14 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const ray_mod = @import("ray.zig");
 const bvh = @import("bvh.zig");
-const parachunkexec = @import("parachunkexec.zig");
 
 const c = @import("tinybvh_c");
 
@@ -34,7 +33,7 @@ pub const Blas = struct {
     leaf_attrs: []F,
     bounding_box: AABB,
     node_count: usize = 0,
-    element_type: meshtypes.ElementType,
+    element_type: luca.MeshType,
     surface_type: types.SurfaceType,
     material: types.MaterialType,
     object_type: types.ObjectType,
@@ -97,7 +96,7 @@ pub const Tlas = struct {
 
 pub fn buildAccelerationStructuresWithExecutor(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
     bvh_cfg: types.BvhConfig,
@@ -167,7 +166,7 @@ pub fn intersectBlasClosest(
             const u: F = r_c.hit.u;
             const v: F = r_c.hit.v;
             best_hit.t = r_c.hit.t;
-            best_hit.interp_coords = lagomath.initVec3(F, 1.0 - u - v, u, v);
+            best_hit.interp_coords = lm.initVec3(F, 1.0 - u - v, u, v);
             best_hit.geometric_normal = tri3GeometricNormal(mesh_blas.leaf_coords, prim);
             best_hit.mesh_blas = mesh_blas;
             best_hit.elem_idx = prim;
@@ -190,7 +189,7 @@ pub fn intersectBlasClosest(
             const u: F = r_c.hit.u;
             const v: F = r_c.hit.v;
             best_hit.t = r_c.hit.t;
-            best_hit.interp_coords = lagomath.initVec3(F, 1.0 - u - v, u, v);
+            best_hit.interp_coords = lm.initVec3(F, 1.0 - u - v, u, v);
             best_hit.geometric_normal = tri3GeometricNormal(mesh_blas.leaf_coords, prim);
             best_hit.mesh_blas = mesh_blas;
             best_hit.elem_idx = prim;
@@ -204,9 +203,9 @@ pub fn intersectBlasClosest(
 
 fn tri3GeometricNormal(coords: []const F, elem_idx: usize) Vec3F {
     const base = elem_idx * 9;
-    const p0 = lagomath.initVec3(F, coords[base + 0], coords[base + 1], coords[base + 2]);
-    const p1 = lagomath.initVec3(F, coords[base + 3], coords[base + 4], coords[base + 5]);
-    const p2 = lagomath.initVec3(F, coords[base + 6], coords[base + 7], coords[base + 8]);
+    const p0 = lm.initVec3(F, coords[base + 0], coords[base + 1], coords[base + 2]);
+    const p1 = lm.initVec3(F, coords[base + 3], coords[base + 4], coords[base + 5]);
+    const p2 = lm.initVec3(F, coords[base + 6], coords[base + 7], coords[base + 8]);
     return ray_mod.vec3Cross(p1.sub(p0), p2.sub(p0));
 }
 

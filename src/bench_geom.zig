@@ -16,7 +16,7 @@ const plate_height: F = 10.0;
 
 const ElemSpec = struct {
     name: []const u8,
-    elem_type: feebee.ElementType,
+    elem_type: feebee.MeshType,
 };
 
 const all_elem_specs = [_]ElemSpec{
@@ -49,7 +49,7 @@ const BenchArgs = struct {
 
 fn resolveBenchMeshBvh(
     bench_args: BenchArgs,
-    elem_type: feebee.ElementType,
+    elem_type: feebee.MeshType,
 ) !feebee.MeshBvh {
     if (std.mem.eql(u8, bench_args.bvh_backend, "auto")) {
         return .auto;
@@ -61,7 +61,7 @@ fn resolveBenchMeshBvh(
         return .tinybvh;
     }
     if (std.mem.eql(u8, bench_args.bvh_backend, "tinycurve")) {
-        if (bench_args.aabb_strat == .bezier and elem_type.isCurved()) {
+        if (bench_args.aabb_strat == .bezier and feebee.isCurvedMesh(elem_type)) {
             return .{ .tinycurve_bezier = .{ .subdivs = bench_args.bezier_subdivs } };
         }
         return .tinycurve;
@@ -234,7 +234,7 @@ fn runGeomCase(
     defer sim.deinit(outer_alloc);
 
     const elem_count = sim.connect.getElemsNum();
-    const nodes_per_elem = spec.elem_type.nodesPerElem();
+    const nodes_per_elem = spec.elem_type.getNodesNum();
     std.debug.assert(sim.connect.getNodesPerElem() == nodes_per_elem);
 
     const flat_coords = try outer_alloc.alloc(F, elem_count * nodes_per_elem * 3);

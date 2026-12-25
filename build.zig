@@ -76,7 +76,6 @@ pub fn build(b: *std.Build) void {
 
     const build_options_module = createBuildOptionsModule(b, options);
     const luca_module = lucaModule(b, target, optimize, options);
-    const lagomath_module = luca_module.import_table.get("lagomath").?;
 
     const tinybvh_mod = b.createModule(.{
         .target = target,
@@ -110,7 +109,6 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
             .{ .name = "luca", .module = luca_module },
-            .{ .name = "lagomath", .module = lagomath_module },
             .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
         },
     });
@@ -143,7 +141,6 @@ pub fn build(b: *std.Build) void {
             optimize,
             strip,
             build_options_module,
-            lagomath_module,
             feebee_module,
             entry,
         );
@@ -204,7 +201,6 @@ pub fn build(b: *std.Build) void {
             optimize,
             strip,
             build_options_module,
-            lagomath_module,
             feebee_module,
             entry,
         );
@@ -220,7 +216,6 @@ pub fn build(b: *std.Build) void {
         optimize,
         strip,
         build_options_module,
-        lagomath_module,
         feebee_module,
         .{
             .step_name = "bench-perf",
@@ -238,7 +233,6 @@ pub fn build(b: *std.Build) void {
         optimize,
         strip,
         build_options_module,
-        lagomath_module,
         feebee_module,
         .{
             .step_name = "bench-geom",
@@ -284,7 +278,6 @@ fn addTestRunStep(
     optimize: std.builtin.OptimizeMode,
     strip: bool,
     build_options_module: *std.Build.Module,
-    lagomath_module: *std.Build.Module,
     feebee_module: *std.Build.Module,
     entry: TestEntry,
 ) *std.Build.Step.Run {
@@ -295,7 +288,6 @@ fn addTestRunStep(
         .strip = strip,
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "lagomath", .module = lagomath_module },
             .{ .name = "feebee", .module = feebee_module },
         },
     });
@@ -312,7 +304,6 @@ fn createDemoExe(
     optimize: std.builtin.OptimizeMode,
     strip: bool,
     build_options_module: *std.Build.Module,
-    lagomath_module: *std.Build.Module,
     feebee_module: *std.Build.Module,
     entry: RunEntry,
 ) *std.Build.Step.Compile {
@@ -323,7 +314,6 @@ fn createDemoExe(
         .strip = strip,
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "lagomath", .module = lagomath_module },
             .{ .name = "feebee", .module = feebee_module },
         },
     });

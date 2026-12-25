@@ -7,7 +7,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const parachunkexec = @import("parachunkexec.zig");
+const luca = @import("luca");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -59,8 +59,8 @@ pub const ManagedThreadPool = struct {
         self.* = undefined;
     }
 
-    pub fn executor(self: *ManagedThreadPool) parachunkexec.ParaChunkExecutor {
-        return parachunkexec.ParaChunkExecutor.init(
+    pub fn executor(self: *ManagedThreadPool) luca.parachunkexec.ParaChunkExecutor {
+        return luca.parachunkexec.ParaChunkExecutor.init(
             self.threaded.io(),
             self.workers,
         );

@@ -6,13 +6,13 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
 const tinybvh = @import("tinybvh.zig");
-const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 
 const AABB = bvh.AABB;
@@ -83,7 +83,7 @@ pub fn buildAccelerationStructures(
 
 pub fn buildAccelerationStructuresWithExecutor(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
 ) !Tlas {
@@ -98,7 +98,7 @@ pub fn buildAccelerationStructuresWithExecutor(
 
 pub fn buildAccelerationStructuresWithThreshold(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
@@ -134,7 +134,7 @@ pub fn buildAccelerationStructuresWithThreshold(
     for (scene.meshes, 0..) |mesh, mm| {
         const resolved = try types.resolveMeshBvh(
             mesh.bvh,
-            mesh.element_type.isCurved(),
+            types.isCurvedMesh(mesh.element_type),
         );
         const blas_idx: i32 = @intCast(mm);
         raw_blases[mm] = switch (resolved) {

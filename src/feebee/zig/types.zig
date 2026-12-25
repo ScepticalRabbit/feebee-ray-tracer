@@ -5,11 +5,11 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
-const meshtypes = @import("meshtypes.zig");
 const ray_mod = @import("ray.zig");
 const sobol = @import("sobol.zig");
 const imageio = @import("imageio.zig");
@@ -90,6 +90,10 @@ pub const ResolvedMeshBvh = union(enum) {
     tinybvh,
 };
 
+pub inline fn isCurvedMesh(mesh_type: luca.MeshType) bool {
+    return mesh_type == .tri6 or mesh_type == .quad8 or mesh_type == .quad9;
+}
+
 pub fn resolveMeshBvh(
     mesh_bvh: MeshBvh,
     is_curved: bool,
@@ -127,7 +131,7 @@ pub const Texture = struct {
 
 pub const MeshDescriptor = struct {
     element_count: usize,
-    element_type: meshtypes.ElementType,
+    element_type: luca.MeshType,
     surface_type: SurfaceType,
     material: MaterialType,
     object_type: ObjectType = .solid,
@@ -170,7 +174,7 @@ pub const CameraDescriptor = struct {
         focal_length_in: F,
         angle_cone_deg: F,
     ) !CameraDescriptor {
-        const view_up = lagomath.initVec3(F, 0.0, 1.0, 0.0);
+        const view_up = lm.initVec3(F, 0.0, 1.0, 0.0);
         const forward_raw = center.sub(target);
         const dist = ray_mod.vec3Norm(forward_raw);
         if (dist == 0.0) {

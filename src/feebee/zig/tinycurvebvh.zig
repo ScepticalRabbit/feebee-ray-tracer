@@ -10,16 +10,15 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const bvh_simd = @import("bvh_simd.zig");
-const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 
 const AABB = bvh.AABB;
@@ -129,7 +128,7 @@ pub const Blas = struct {
     leaf_tri3_packs: []bvh_simd.Tri3LeafPack = &.{},
     leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{},
     bounding_box: AABB,
-    element_type: meshtypes.ElementType,
+    element_type: luca.MeshType,
     surface_type: types.SurfaceType,
     material: types.MaterialType,
     object_type: types.ObjectType,
@@ -206,7 +205,7 @@ pub fn buildAccelerationStructures(
 
 pub fn buildAccelerationStructuresWithExecutor(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
     bvh_cfg: types.BvhConfig,
@@ -223,7 +222,7 @@ pub fn buildAccelerationStructuresWithExecutor(
 
 pub fn buildAccelerationStructuresWithThreshold(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
@@ -304,7 +303,7 @@ pub fn refitBlas(
     bvh_cfg: types.BvhConfig,
 ) void {
     const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const nodes_per_elem = mesh.element_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const frame_coord_base = frame_idx * elem_count * coords_per_elem;
 
@@ -628,13 +627,13 @@ noinline fn traverseBvh4OctantTri3(
         const e2x_arr: [4]F = leaf.e2x;
         const e2y_arr: [4]F = leaf.e2y;
         const e2z_arr: [4]F = leaf.e2z;
-        const e1_win = lagomath.initVec3(
+        const e1_win = lm.initVec3(
             F,
             e1x_arr[hit_lane],
             e1y_arr[hit_lane],
             e1z_arr[hit_lane],
         );
-        const e2_win = lagomath.initVec3(
+        const e2_win = lm.initVec3(
             F,
             e2x_arr[hit_lane],
             e2y_arr[hit_lane],
@@ -643,7 +642,7 @@ noinline fn traverseBvh4OctantTri3(
         const w_win = 1.0 - hit_u - hit_v;
         best_hit.* = .{
             .t = t_cur,
-            .interp_coords = lagomath.initVec3(F, w_win, hit_u, hit_v),
+            .interp_coords = lm.initVec3(F, w_win, hit_u, hit_v),
             .geometric_normal = ray_mod.vec3Cross(e1_win, e2_win),
             .mesh_blas = blas,
             .elem_idx = leaf.elem_idx[hit_lane],
@@ -881,13 +880,13 @@ inline fn computeBoxCentroid(box: AABB) [3]F {
 }
 
 inline fn computeElementAabb(
-    elem_type: meshtypes.ElementType,
+    elem_type: luca.MeshType,
     elem_slice: []const F,
     bvh_cfg: types.BvhConfig,
 ) AABB {
     var box = AABB.initEmpty();
     switch (elem_type) {
-        .tri3 => {
+        .tri3, .tri3opt => {
             box.buildForElement(elem_slice, 3);
         },
         .quad4 => {
@@ -899,7 +898,7 @@ inline fn computeElementAabb(
                 AABB.buildForElementBezierSubdiv(et, &box, elem_slice, bvh_cfg.bezier_subdivs);
                 box.expand(0.0, buildconfig.tol.aabb_min_buffer);
             } else {
-                box.buildForElement(elem_slice, comptime et.nodesPerElem());
+                box.buildForElement(elem_slice, comptime et.getNodesNum());
                 box.expand(0.1, buildconfig.tol.aabb_min_buffer);
             }
         },
@@ -923,7 +922,7 @@ fn computeElementCentroid(
 }
 
 fn initElementsComptime(
-    comptime elem_type: meshtypes.ElementType,
+    comptime elem_type: luca.MeshType,
     comptime strat: types.HighOrdAabbStrat,
     bezier_subdivs: u8,
     coords: []const F,
@@ -934,10 +933,10 @@ fn initElementsComptime(
     elem_centroids: [][3]F,
     elem_indices: []usize,
 ) AABB {
-    const nodes_per_elem = comptime elem_type.nodesPerElem();
+    const nodes_per_elem = comptime elem_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const is_high_order = comptime switch (elem_type) {
-        .tri3, .quad4 => false,
+        .tri3, .tri3opt, .quad4 => false,
         .tri6, .quad8, .quad9 => true,
     };
     const rel_buffer: F = if (is_high_order and strat == .expand) 0.1 else 0.0;
@@ -968,7 +967,7 @@ fn initElementsComptime(
 }
 
 fn initElementsRange(
-    elem_type: meshtypes.ElementType,
+    elem_type: luca.MeshType,
     bvh_cfg: types.BvhConfig,
     coords: []const F,
     frame_coord_base: usize,
@@ -1400,7 +1399,7 @@ fn buildSubtreeBinnedSah(
 /// builds mini-trees in parallel, then merges mini-tree roots under a top SAH tree.
 fn buildBonsaiParallel(
     local_alloc: std.mem.Allocator,
-    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    chunk_exec: *luca.parachunkexec.ParaChunkExecutor,
     centroids: []const [3]F,
     aabbs: []const AABB,
     indices: []usize,
@@ -1528,7 +1527,7 @@ fn buildBonsaiParallel(
         .mini_trees = mini_trees,
         .max_leaf_elems = max_leaf_elems,
     };
-    parachunkexec.runDynRange(
+    luca.parachunkexec.runDynRange(
         chunk_exec,
         @ptrCast(&mini_ctx),
         MiniBuildAdapter.run,
@@ -2362,7 +2361,7 @@ fn buildFlatTri3Buffer(
 pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
@@ -2370,7 +2369,7 @@ pub fn buildSingleBlas(
     bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const nodes_per_elem = mesh.element_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const frame_coord_base = frame_idx * elem_count * coords_per_elem;
 
@@ -2398,7 +2397,7 @@ pub fn buildSingleBlas(
         elem_count >= min_parallel_elems;
 
     const max_leaf_elems: usize = switch (mesh.element_type) {
-        .tri3 => 1,
+        .tri3, .tri3opt => 1,
         .quad4 => types.max_elements_per_leaf,
         .tri6, .quad8, .quad9 => 2,
     };
@@ -2435,8 +2434,8 @@ pub fn buildSingleBlas(
     var bvh4_list: std.ArrayList(Bvh4Node) = .empty;
     var bvh4_bin_ch_list: std.ArrayList([4]u32) = .empty;
     var leaf_ranges_list: std.ArrayList(LeafRange) = .empty;
-    const leaf_prim_limit: u32 = if (mesh.element_type.isCurved()) 2 else 4;
-    const l_quads = !mesh.element_type.isCurved();
+    const leaf_prim_limit: u32 = if (types.isCurvedMesh(mesh.element_type)) 2 else 4;
+    const l_quads = !types.isCurvedMesh(mesh.element_type);
     const root_is_leaf = try collapseToBvh4(
         local_alloc,
         bin_nodes_list.items,

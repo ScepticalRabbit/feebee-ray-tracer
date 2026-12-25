@@ -5,18 +5,15 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const build_options_mod = @import("build_options");
-const lagomath = @import("lagomath");
 const buildoptions = @import("buildoptions.zig");
 
 const build_options = build_options_mod.values;
 
-pub const default_precision = switch (build_options.precision) {
-    .f32 => f32,
-    .f64 => f64,
-};
+pub const default_precision = luca.F;
 
-pub const F = default_precision;
+pub const F = luca.F;
 pub const Scal = F;
 pub const Scalar = F;
 
@@ -77,11 +74,11 @@ pub const VecSU8 = @Vector(S, u8);
 pub const VecSU32 = @Vector(S, u32);
 pub const VecSI32 = @Vector(S, i32);
 
-pub const Vec2F = lagomath.Vec2T(F);
-pub const Vec3F = lagomath.Vec3T(F);
-pub const Mat22F = lagomath.Mat22T(F);
-pub const Mat33F = lagomath.Mat33T(F);
-pub const Mat44F = lagomath.Mat44T(F);
+pub const Vec2F = luca.Vec2F;
+pub const Vec3F = luca.Vec3F;
+pub const Mat22F = luca.Mat22F;
+pub const Mat33F = luca.Mat33F;
+pub const Mat44F = luca.Mat44F;
 
 pub const Tol = struct {
     eps: F,

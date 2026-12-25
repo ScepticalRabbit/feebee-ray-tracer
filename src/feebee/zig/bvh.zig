@@ -6,11 +6,10 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
-const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 const bvh_simd = @import("bvh_simd.zig");
 
@@ -47,12 +46,12 @@ pub const AABB = struct {
     }
 
     pub fn buildForElementBezier(
-        comptime elem_type: meshtypes.ElementType,
+        comptime elem_type: luca.MeshType,
         self: *AABB,
         element_node_coords: []const F,
     ) void {
         switch (elem_type) {
-            .tri3 => self.buildForElement(element_node_coords, 3),
+            .tri3, .tri3opt => self.buildForElement(element_node_coords, 3),
             .quad4 => self.buildForElement(element_node_coords, 4),
             .tri6 => {
                 for (0..3) |ii| {
@@ -114,12 +113,12 @@ pub const AABB = struct {
     }
 
     pub fn buildForElementBezierSubdiv(
-        comptime elem_type: meshtypes.ElementType,
+        comptime elem_type: luca.MeshType,
         self: *AABB,
         element_node_coords: []const F,
         subdivs: u8,
     ) void {
-        if (subdivs == 0 or elem_type == .tri3 or elem_type == .quad4) {
+        if (subdivs == 0 or elem_type == .tri3 or elem_type == .tri3opt or elem_type == .quad4) {
             buildForElementBezier(elem_type, self, element_node_coords);
             return;
         }
@@ -343,7 +342,7 @@ pub const Blas = struct {
     /// SIMD SoA packed QUAD4 leaves (empty when `simd_leaf == .off` or non-QUAD4).
     leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{},
     bounding_box: AABB,
-    element_type: meshtypes.ElementType,
+    element_type: luca.MeshType,
     surface_type: types.SurfaceType,
     material: types.MaterialType,
     object_type: types.ObjectType,
@@ -430,7 +429,7 @@ pub fn buildAccelerationStructures(
 
 pub fn buildAccelerationStructuresWithExecutor(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
     bvh_cfg: types.BvhConfig,
@@ -447,7 +446,7 @@ pub fn buildAccelerationStructuresWithExecutor(
 
 pub fn buildAccelerationStructuresWithThreshold(
     outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
@@ -734,7 +733,7 @@ fn splitBvhNode(
 }
 
 fn initElementRangeComptime(
-    comptime elem_type: meshtypes.ElementType,
+    comptime elem_type: luca.MeshType,
     comptime strat: types.HighOrdAabbStrat,
     bezier_subdivs: u8,
     coords: []const F,
@@ -745,10 +744,10 @@ fn initElementRangeComptime(
     elem_centroids: [][3]F,
     elem_indices: []usize,
 ) AABB {
-    const nodes_per_elem = comptime elem_type.nodesPerElem();
+    const nodes_per_elem = comptime elem_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const is_high_order = comptime switch (elem_type) {
-        .tri3, .quad4 => false,
+        .tri3, .tri3opt, .quad4 => false,
         .tri6, .quad8, .quad9 => true,
     };
     const rel_buffer: F = if (is_high_order and strat == .expand) 0.1 else 0.0;
@@ -774,7 +773,7 @@ fn initElementRangeComptime(
 }
 
 fn initElementRange(
-    elem_type: meshtypes.ElementType,
+    elem_type: luca.MeshType,
     bvh_cfg: types.BvhConfig,
     coords: []const F,
     frame_coord_base: usize,
@@ -805,7 +804,7 @@ fn initElementRange(
 pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
@@ -853,7 +852,7 @@ fn buildSingleBlasSerial(
     bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const nodes_per_elem = mesh.element_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const frame_coord_stride = elem_count * coords_per_elem;
     const frame_coord_base = frame_idx * frame_coord_stride;
@@ -1211,7 +1210,7 @@ fn buildSubtreeIntoSlice(
 fn buildSingleBlasParallel(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
-    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    chunk_exec: *luca.parachunkexec.ParaChunkExecutor,
     bvh_workers: usize,
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
@@ -1219,7 +1218,7 @@ fn buildSingleBlasParallel(
     bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const nodes_per_elem = mesh.element_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const frame_coord_stride = elem_count * coords_per_elem;
     const frame_coord_base = frame_idx * frame_coord_stride;
@@ -1235,7 +1234,7 @@ fn buildSingleBlasParallel(
     const InitElemsCtx = struct {
         coords: []const F,
         frame_coord_base: usize,
-        elem_type: meshtypes.ElementType,
+        elem_type: luca.MeshType,
         bvh_cfg: types.BvhConfig,
         elem_aabbs: []AABB,
         elem_centroids: [][3]F,
@@ -1274,7 +1273,7 @@ fn buildSingleBlasParallel(
         .elem_indices = elem_indices,
         .worker_aabbs = worker_aabbs,
     };
-    parachunkexec.runStaticRange(
+    luca.parachunkexec.runStaticRange(
         chunk_exec,
         @ptrCast(&init_ctx),
         InitElemsAdapter.run,
@@ -1440,7 +1439,7 @@ fn buildSingleBlasParallel(
             .sub_min_idx_buf = sub_min_idx_buf,
             .sub_node_counts = sub_node_counts,
         };
-        parachunkexec.runDynRange(
+        luca.parachunkexec.runDynRange(
             chunk_exec,
             @ptrCast(&sub_ctx),
             SubtreeAdapter.run,
@@ -1523,7 +1522,7 @@ fn buildSingleBlasParallel(
             .tree_nodes = tree_nodes,
             .node_min_idx = node_min_idx,
         };
-        parachunkexec.runDynRange(
+        luca.parachunkexec.runDynRange(
             chunk_exec,
             @ptrCast(&merge_ctx),
             MergeAdapter.run,
@@ -1703,7 +1702,7 @@ fn buildSingleBlasParallel(
         .leaf_tri3_packs = leaf_tri3_packs,
         .leaf_quad4_packs = leaf_quad4_packs,
     };
-    parachunkexec.runStaticRange(
+    luca.parachunkexec.runStaticRange(
         chunk_exec,
         @ptrCast(&pack_ctx),
         PackLeavesAdapter.run,

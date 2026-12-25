@@ -6,7 +6,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec2F = buildconfig.Vec2F;
@@ -46,7 +46,7 @@ fn sampleNearest(texture: types.Texture, uv: Vec2F) Vec3F {
     const ix: usize = @intFromFloat(u_clamped * width_f);
     const iy: usize = @intFromFloat((1.0 - v_clamped) * height_f);
     const gray = texture.data[iy * texture.width + ix];
-    return lagomath.initVec3(F, gray, gray, gray);
+    return lm.initVec3(F, gray, gray, gray);
 }
 
 fn sampleKernel(
@@ -107,7 +107,7 @@ fn sampleKernel(
         color / total_weight
     else
         0.0;
-    return lagomath.initVec3(F, norm_color, norm_color, norm_color);
+    return lm.initVec3(F, norm_color, norm_color, norm_color);
 }
 
 fn kernelLanczos2(x_val: F) F {

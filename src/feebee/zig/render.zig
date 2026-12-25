@@ -6,7 +6,8 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
@@ -17,7 +18,6 @@ const accel = @import("accel.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
 const imageio = @import("imageio.zig");
-const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 
 // --------------------------------------------------------------------------------------
@@ -61,12 +61,12 @@ pub fn validateSceneAndConfig(
         }
         const resolved_bvh = try types.resolveMeshBvh(
             mesh.bvh,
-            mesh.element_type.isCurved(),
+            types.isCurvedMesh(mesh.element_type),
         );
         if (resolved_bvh == .tinybvh and mesh.element_type != .tri3) {
             return error.TinyBvhOnlySupportsTri3;
         }
-        const nodes = mesh.element_type.nodesPerElem();
+        const nodes = mesh.element_type.getNodesNum();
         const req_coords = scene.frame_count * mesh.element_count * nodes * 3;
         if (mesh.coordinates.len < req_coords or mesh.normals.len < req_coords) {
             return error.InvalidMesh;
@@ -141,13 +141,13 @@ pub fn renderScene(
     defer if (thread_pool) |*pool| {
         pool.deinit();
     };
-    var chunk_exec: ?parachunkexec.ParaChunkExecutor = if (thread_pool) |*pool|
+    var chunk_exec: ?luca.parachunkexec.ParaChunkExecutor = if (thread_pool) |*pool|
         pool.executor()
     else
         null;
 
     for (0..scene.frame_count) |ff| {
-        const exec_ptr: ?*parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
+        const exec_ptr: ?*luca.parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
             exec
         else
             null;
@@ -176,7 +176,7 @@ pub fn renderScene(
 
 fn renderFrameCameras(
     io: std.Io,
-    chunk_exec: *?parachunkexec.ParaChunkExecutor,
+    chunk_exec: *?luca.parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     tlas: anytype,
     config: *const types.RenderConfig,
@@ -236,7 +236,7 @@ fn renderFrameCameras(
 }
 
 pub fn renderImage(
-    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    chunk_exec: *luca.parachunkexec.ParaChunkExecutor,
     camera: *const types.CameraDescriptor,
     scene_tlas: anytype,
     scene_ri: F,
@@ -300,7 +300,7 @@ pub fn renderImage(
         height,
     );
     const grain_size = scalingpolicy.scanlineGrainSize(height, eff_workers);
-    parachunkexec.runDynRange(
+    luca.parachunkexec.runDynRange(
         chunk_exec,
         @ptrCast(&row_ctx),
         RenderRowAdapter.run,

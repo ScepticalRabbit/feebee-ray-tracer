@@ -5,10 +5,10 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const imageio = @import("imageio.zig");
 
@@ -146,7 +146,7 @@ pub fn loadBenchScene(
 
         meshes[mm] = .{
             .element_count = jm.element_count,
-            .element_type = try meshtypes.ElementType.fromNodesPerElem(jm.nodes_per_element),
+            .element_type = try luca.MeshType.fromNodesPerElem(jm.nodes_per_element),
             .surface_type = @fromBackingInt(@intCast(jm.surface_type)),
             .material = @fromBackingInt(@intCast(jm.material)),
             .object_type = @fromBackingInt(@intCast(jm.object_type)),
@@ -190,7 +190,7 @@ pub fn loadBenchScene(
 // --------------------------------------------------------------------------------------
 
 fn vec3FromF64(vals: [3]f64) buildconfig.Vec3F {
-    return lagomath.initVec3(
+    return lm.initVec3(
         F,
         @floatCast(vals[0]),
         @floatCast(vals[1]),
