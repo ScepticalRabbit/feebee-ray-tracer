@@ -53,6 +53,29 @@ pub const Blas = struct {
         alloc.free(self.leaf_normals);
         alloc.free(self.leaf_attrs);
     }
+
+    pub fn rawNodeBuffer(self: *const Blas) ![]const u8 {
+        var ptr: ?*const anyopaque = null;
+        var byte_len: usize = 0;
+        if (c.tbvh_get_buffer(
+            self.handle,
+            c.TBVH_BUFFER_NODES,
+            &ptr,
+            &byte_len,
+        ) != c.TBVH_SUCCESS) {
+            return error.TinyBvhBufferUnavailable;
+        }
+        const raw: [*]const u8 = @ptrCast(ptr orelse return error.TinyBvhBufferUnavailable);
+        return raw[0..byte_len];
+    }
+
+    pub fn sahCost(self: *const Blas) !f64 {
+        var cost: f64 = 0.0;
+        if (c.tbvh_get_sah_cost(self.handle, &cost) != c.TBVH_SUCCESS) {
+            return error.TinyBvhSahUnavailable;
+        }
+        return cost;
+    }
 };
 
 pub const Tlas = struct {

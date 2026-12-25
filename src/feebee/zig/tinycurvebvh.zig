@@ -25,6 +25,25 @@ const scalingpolicy = @import("scalingpolicy.zig");
 const AABB = bvh.AABB;
 const Vec4F = @Vector(4, F);
 
+inline fn fastMin4(lhs: Vec4F, rhs: Vec4F) Vec4F {
+    return @select(F, lhs < rhs, lhs, rhs);
+}
+
+inline fn fastMax4(lhs: Vec4F, rhs: Vec4F) Vec4F {
+    return @select(F, lhs > rhs, lhs, rhs);
+}
+
+inline fn hminBroadcast4(vec: Vec4F) Vec4F {
+    const swap_halves = @shuffle(F, vec, undefined, [4]i32{ 2, 3, 0, 1 });
+    const min_halves = fastMin4(vec, swap_halves);
+    const swap_pairs = @shuffle(F, min_halves, undefined, [4]i32{ 1, 0, 3, 2 });
+    return fastMin4(min_halves, swap_pairs);
+}
+
+inline fn bitHit(hit_mask: u32, lane: u5) bool {
+    return ((hit_mask >> lane) & 1) != 0;
+}
+
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
 // --------------------------------------------------------------------------------------
@@ -96,6 +115,7 @@ comptime {
 pub const Blas = struct {
     bin_nodes: []BinNode,
     bvh4_nodes: []Bvh4Node,
+    bvh4_node_count: usize = 0,
     /// Cold binary-child indices parallel to `bvh4_nodes`, used only by `refit`.
     bvh4_bin_children: [][4]u32,
     /// Single flat interleaved buffer of `Bvh4Node` + `Tri4Leaf` blocks for `tri3`.
@@ -121,13 +141,21 @@ pub const Blas = struct {
     root_is_leaf: bool = false,
 
     pub fn deinit(self: *Blas, alloc: std.mem.Allocator) void {
-        alloc.free(self.bin_nodes);
-        alloc.free(self.bvh4_nodes);
-        alloc.free(self.bvh4_bin_children);
+        if (self.bin_nodes.len > 0) {
+            alloc.free(self.bin_nodes);
+        }
+        if (self.bvh4_nodes.len > 0) {
+            alloc.free(self.bvh4_nodes);
+        }
+        if (self.bvh4_bin_children.len > 0) {
+            alloc.free(self.bvh4_bin_children);
+        }
         if (self.bvh4_flat.len > 0) {
             alloc.free(self.bvh4_flat);
         }
-        alloc.free(self.leaf_ranges);
+        if (self.leaf_ranges.len > 0) {
+            alloc.free(self.leaf_ranges);
+        }
         if (self.elem_order.len > 0) {
             alloc.free(self.elem_order);
         }
@@ -384,7 +412,7 @@ pub fn traverseBvh4Tri3(
     }
 }
 
-fn traverseBvh4OctantTri3(
+noinline fn traverseBvh4OctantTri3(
     comptime octant: u3,
     comptime ClosestHitT: type,
     ray: ray_mod.Ray,
@@ -450,63 +478,59 @@ fn traverseBvh4OctantTri3(
             const ty2 = @mulAdd(Vec4F, by_hi, rdy4, neg_oy_rdy4);
             const tz2 = @mulAdd(Vec4F, bz_hi, rdz4, neg_oz_rdz4);
 
-            const tmin = @max(@max(zero4, tx1), @max(ty1, tz1));
-            const tmax = @min(@min(tx2, t4), @min(ty2, tz2));
-            const hit_mask: u4 = @bitCast(tmin <= tmax);
+            const tmin = fastMax4(fastMax4(ty1, tz1), fastMax4(tx1, zero4));
+            const tmax = fastMin4(fastMin4(ty2, tz2), fastMin4(tx2, t4));
+            const hit_bits: u4 = @bitCast(tmin <= tmax);
+            const hit_mask: u32 = hit_bits;
             const tmin_arr: [4]F = tmin;
 
-            const l3: u2 = @truncate(node.perm[3] >> sign_shift);
-            const l2: u2 = @truncate(node.perm[2] >> sign_shift);
-            const l1: u2 = @truncate(node.perm[1] >> sign_shift);
-            const l0: u2 = @truncate(node.perm[0] >> sign_shift);
+            const l3: u5 = @intCast((node.perm[3] >> sign_shift) & 3);
+            const l2: u5 = @intCast((node.perm[2] >> sign_shift) & 3);
+            const l1: u5 = @intCast((node.perm[1] >> sign_shift) & 3);
+            const l0: u5 = @intCast((node.perm[0] >> sign_shift) & 3);
 
             const c3 = node.child[l3];
             const c2 = node.child[l2];
             const c1 = node.child[l1];
             const c0 = node.child[l0];
 
-            const h3 = ((hit_mask >> l3) & 1) != 0;
-            const h2 = ((hit_mask >> l2) & 1) != 0;
-            const h1 = ((hit_mask >> l1) & 1) != 0;
-            const h0 = ((hit_mask >> l0) & 1) != 0;
-
-            if (h3) {
-                if (h0) {
+            if (bitHit(hit_mask, l3)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
-                if (h1) {
+                if (bitHit(hit_mask, l1)) {
                     node_stack[stack_ptr] = c1;
                     dist_stack[stack_ptr] = tmin_arr[l1];
                     stack_ptr += 1;
                 }
-                if (h2) {
+                if (bitHit(hit_mask, l2)) {
                     node_stack[stack_ptr] = c2;
                     dist_stack[stack_ptr] = tmin_arr[l2];
                     stack_ptr += 1;
                 }
                 node_idx = c3;
-            } else if (h2) {
-                if (h0) {
+            } else if (bitHit(hit_mask, l2)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
-                if (h1) {
+                if (bitHit(hit_mask, l1)) {
                     node_stack[stack_ptr] = c1;
                     dist_stack[stack_ptr] = tmin_arr[l1];
                     stack_ptr += 1;
                 }
                 node_idx = c2;
-            } else if (h1) {
-                if (h0) {
+            } else if (bitHit(hit_mask, l1)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
                 node_idx = c1;
-            } else if (h0) {
+            } else if (bitHit(hit_mask, l0)) {
                 node_idx = c0;
             } else {
                 while (true) {
@@ -572,13 +596,13 @@ fn traverseBvh4OctantTri3(
         const bits: u4 = @bitCast(hit_mask_v);
         if (bits != 0) {
             const dist4 = @select(F, hit_mask_v, t_val, inf4);
-            const win_t = @reduce(.Min, dist4);
-            const min_mask: u4 = @bitCast(dist4 == @as(Vec4F, @splat(win_t)));
+            const min4 = hminBroadcast4(dist4);
+            const min_mask: u4 = @bitCast(min4 == dist4);
             const win_lane: usize = @intCast(@ctz(min_mask));
             const u_arr: [4]F = bary_u;
             const v_arr: [4]F = bary_v;
-            t_cur = win_t;
-            t4 = @splat(t_cur);
+            t_cur = min4[0];
+            t4 = min4;
             hit_leaf = leaf;
             hit_lane = win_lane;
             hit_u = u_arr[win_lane];
@@ -667,7 +691,7 @@ pub fn traverseBvh4(
 // Private WiVe Traversal Kernel
 // --------------------------------------------------------------------------------------
 
-fn traverseBvh4Octant(
+noinline fn traverseBvh4Octant(
     comptime octant: u3,
     comptime LeafCtx: type,
     comptime leaf_fn: fn (LeafCtx, LeafRange, *F) void,
@@ -693,8 +717,8 @@ fn traverseBvh4Octant(
     const neg_oy_rdy4: Vec4F = @splat(-(origin[1] * inv_dir[1]));
     const neg_oz_rdz4: Vec4F = @splat(-(origin[2] * inv_dir[2]));
 
-    var node_stack: [max_bvh4_stack]u32 = undefined;
-    var dist_stack: [max_bvh4_stack]F = undefined;
+    var node_stack: [max_bvh4_stack]u32 align(64) = undefined;
+    var dist_stack: [max_bvh4_stack]F align(64) = undefined;
     var stack_ptr: usize = 0;
 
     var node_idx: u32 = 0;
@@ -718,63 +742,59 @@ fn traverseBvh4Octant(
             const ty2 = @mulAdd(Vec4F, by_hi, rdy4, neg_oy_rdy4);
             const tz2 = @mulAdd(Vec4F, bz_hi, rdz4, neg_oz_rdz4);
 
-            const tmin = @max(@max(zero4, tx1), @max(ty1, tz1));
-            const tmax = @min(@min(tx2, t4), @min(ty2, tz2));
-            const hit_mask: u4 = @bitCast(tmin <= tmax);
+            const tmin = fastMax4(fastMax4(ty1, tz1), fastMax4(tx1, zero4));
+            const tmax = fastMin4(fastMin4(ty2, tz2), fastMin4(tx2, t4));
+            const hit_bits: u4 = @bitCast(tmin <= tmax);
+            const hit_mask: u32 = hit_bits;
             const tmin_arr: [4]F = tmin;
 
-            const l3: u2 = @truncate(node.perm[3] >> sign_shift);
-            const l2: u2 = @truncate(node.perm[2] >> sign_shift);
-            const l1: u2 = @truncate(node.perm[1] >> sign_shift);
-            const l0: u2 = @truncate(node.perm[0] >> sign_shift);
+            const l3: u5 = @intCast((node.perm[3] >> sign_shift) & 3);
+            const l2: u5 = @intCast((node.perm[2] >> sign_shift) & 3);
+            const l1: u5 = @intCast((node.perm[1] >> sign_shift) & 3);
+            const l0: u5 = @intCast((node.perm[0] >> sign_shift) & 3);
 
             const c3 = node.child[l3];
             const c2 = node.child[l2];
             const c1 = node.child[l1];
             const c0 = node.child[l0];
 
-            const h3 = ((hit_mask >> l3) & 1) != 0;
-            const h2 = ((hit_mask >> l2) & 1) != 0;
-            const h1 = ((hit_mask >> l1) & 1) != 0;
-            const h0 = ((hit_mask >> l0) & 1) != 0;
-
-            if (h3) {
-                if (h0) {
+            if (bitHit(hit_mask, l3)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
-                if (h1) {
+                if (bitHit(hit_mask, l1)) {
                     node_stack[stack_ptr] = c1;
                     dist_stack[stack_ptr] = tmin_arr[l1];
                     stack_ptr += 1;
                 }
-                if (h2) {
+                if (bitHit(hit_mask, l2)) {
                     node_stack[stack_ptr] = c2;
                     dist_stack[stack_ptr] = tmin_arr[l2];
                     stack_ptr += 1;
                 }
                 node_idx = c3;
-            } else if (h2) {
-                if (h0) {
+            } else if (bitHit(hit_mask, l2)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
-                if (h1) {
+                if (bitHit(hit_mask, l1)) {
                     node_stack[stack_ptr] = c1;
                     dist_stack[stack_ptr] = tmin_arr[l1];
                     stack_ptr += 1;
                 }
                 node_idx = c2;
-            } else if (h1) {
-                if (h0) {
+            } else if (bitHit(hit_mask, l1)) {
+                if (bitHit(hit_mask, l0)) {
                     node_stack[stack_ptr] = c0;
                     dist_stack[stack_ptr] = tmin_arr[l0];
                     stack_ptr += 1;
                 }
                 node_idx = c1;
-            } else if (h0) {
+            } else if (bitHit(hit_mask, l0)) {
                 node_idx = c0;
             } else {
                 while (true) {
@@ -826,14 +846,20 @@ const BinBox4 = struct {
     inline fn addAabb(self: *BinBox4, box: AABB) void {
         const mn: Vec4F = .{ box.corner_min[0], box.corner_min[1], box.corner_min[2], 0.0 };
         const mx: Vec4F = .{ box.corner_max[0], box.corner_max[1], box.corner_max[2], 0.0 };
-        self.bmin = @min(self.bmin, mn);
-        self.bmax = @max(self.bmax, mx);
+        self.bmin = fastMin4(self.bmin, mn);
+        self.bmax = fastMax4(self.bmax, mx);
+        self.count += 1;
+    }
+
+    inline fn addVecs(self: *BinBox4, mn: Vec4F, mx: Vec4F) void {
+        self.bmin = fastMin4(self.bmin, mn);
+        self.bmax = fastMax4(self.bmax, mx);
         self.count += 1;
     }
 
     inline fn merge(self: *BinBox4, other: BinBox4) void {
-        self.bmin = @min(self.bmin, other.bmin);
-        self.bmax = @max(self.bmax, other.bmax);
+        self.bmin = fastMin4(self.bmin, other.bmin);
+        self.bmax = fastMax4(self.bmax, other.bmax);
         self.count += other.count;
     }
 
@@ -841,7 +867,7 @@ const BinBox4 = struct {
         if (self.count == 0) {
             return 0.0;
         }
-        const ext = @max(self.bmax - self.bmin, @as(Vec4F, @splat(0.0)));
+        const ext = fastMax4(self.bmax - self.bmin, @as(Vec4F, @splat(0.0)));
         return 2.0 * (ext[0] * ext[1] + ext[1] * ext[2] + ext[2] * ext[0]);
     }
 };
@@ -1186,6 +1212,16 @@ fn buildSubtreeBinnedSah(
             if (extent[2] > min_dim[2]) bins_f / extent[2] else 0.0,
         };
 
+        const rpd4: Vec4F = .{ rpd[0], rpd[1], rpd[2], 0.0 };
+        const nmin4: Vec4F = .{
+            node_box.corner_min[0],
+            node_box.corner_min[1],
+            node_box.corner_min[2],
+            0.0,
+        };
+        const zero4: Vec4F = @splat(0.0);
+        const max_bin4: Vec4F = @splat(@as(F, @floatFromInt(num_sah_bins - 1)));
+
         var bins: [3][num_sah_bins]BinBox4 = .{
             @splat(.{}),
             @splat(.{}),
@@ -1195,15 +1231,17 @@ fn buildSubtreeBinnedSah(
             const elem_idx = indices[ii];
             const cc = centroids[elem_idx];
             const bb = aabbs[elem_idx];
-            for (0..3) |axis| {
-                const raw = (cc[axis] - node_box.corner_min[axis]) * rpd[axis];
-                const bi: usize = @intCast(std.math.clamp(
-                    @as(i32, @intFromFloat(raw)),
-                    0,
-                    @as(i32, @intCast(num_sah_bins - 1)),
-                ));
-                bins[axis][bi].addAabb(bb);
-            }
+            const mn: Vec4F = .{ bb.corner_min[0], bb.corner_min[1], bb.corner_min[2], 0.0 };
+            const mx: Vec4F = .{ bb.corner_max[0], bb.corner_max[1], bb.corner_max[2], 0.0 };
+            const c4: Vec4F = .{ cc[0], cc[1], cc[2], 0.0 };
+            const raw4 = (c4 - nmin4) * rpd4;
+            const clamped4 = fastMin4(fastMax4(raw4, zero4), max_bin4);
+            const bi0: usize = @intFromFloat(clamped4[0]);
+            const bi1: usize = @intFromFloat(clamped4[1]);
+            const bi2: usize = @intFromFloat(clamped4[2]);
+            bins[0][bi0].addVecs(mn, mx);
+            bins[1][bi1].addVecs(mn, mx);
+            bins[2][bi2].addVecs(mn, mx);
         }
 
         var split_cost: F = std.math.inf(F);
@@ -2409,14 +2447,36 @@ pub fn buildSingleBlas(
         &leaf_ranges_list,
     );
 
-    const bin_nodes = try outer_alloc.dupe(BinNode, bin_nodes_list.items);
-    errdefer outer_alloc.free(bin_nodes);
-    const bvh4_nodes = try outer_alloc.dupe(Bvh4Node, bvh4_list.items);
-    errdefer outer_alloc.free(bvh4_nodes);
-    const bvh4_bin_children = try outer_alloc.dupe([4]u32, bvh4_bin_ch_list.items);
-    errdefer outer_alloc.free(bvh4_bin_children);
-    const leaf_ranges = try outer_alloc.dupe(LeafRange, leaf_ranges_list.items);
-    errdefer outer_alloc.free(leaf_ranges);
+    const bvh4_node_count = bvh4_list.items.len;
+    var bvh4_flat: []align(64) [bvh4_block_bytes]u8 = &.{};
+    errdefer if (bvh4_flat.len > 0) outer_alloc.free(bvh4_flat);
+    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and !root_is_leaf) {
+        bvh4_flat = try buildFlatTri3Buffer(
+            outer_alloc,
+            local_alloc,
+            bvh4_list.items,
+            leaf_ranges_list.items,
+            mesh.coordinates,
+            frame_coord_base,
+            elem_indices,
+        );
+    }
+
+    var bin_nodes: []BinNode = &.{};
+    errdefer if (bin_nodes.len > 0) outer_alloc.free(bin_nodes);
+    var bvh4_nodes: []Bvh4Node = &.{};
+    errdefer if (bvh4_nodes.len > 0) outer_alloc.free(bvh4_nodes);
+    var bvh4_bin_children: [][4]u32 = &.{};
+    errdefer if (bvh4_bin_children.len > 0) outer_alloc.free(bvh4_bin_children);
+    var leaf_ranges: []LeafRange = &.{};
+    errdefer if (leaf_ranges.len > 0) outer_alloc.free(leaf_ranges);
+
+    if (bvh4_flat.len == 0) {
+        bin_nodes = try outer_alloc.dupe(BinNode, bin_nodes_list.items);
+        bvh4_nodes = try outer_alloc.dupe(Bvh4Node, bvh4_list.items);
+        bvh4_bin_children = try outer_alloc.dupe([4]u32, bvh4_bin_ch_list.items);
+        leaf_ranges = try outer_alloc.dupe(LeafRange, leaf_ranges_list.items);
+    }
 
     const attr_stride: usize = switch (mesh.surface_type) {
         .solid_color => 3,
@@ -2430,20 +2490,6 @@ pub fn buildSingleBlas(
         .solid_color => mesh.colors,
         .texture => mesh.uvs,
     };
-
-    var bvh4_flat: []align(64) [bvh4_block_bytes]u8 = &.{};
-    errdefer if (bvh4_flat.len > 0) outer_alloc.free(bvh4_flat);
-    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and !root_is_leaf) {
-        bvh4_flat = try buildFlatTri3Buffer(
-            outer_alloc,
-            local_alloc,
-            bvh4_nodes,
-            leaf_ranges,
-            mesh.coordinates,
-            frame_coord_base,
-            elem_indices,
-        );
-    }
 
     var elem_order: []u32 = &.{};
     errdefer if (elem_order.len > 0) outer_alloc.free(elem_order);
@@ -2539,6 +2585,7 @@ pub fn buildSingleBlas(
     return .{
         .bin_nodes = bin_nodes,
         .bvh4_nodes = bvh4_nodes,
+        .bvh4_node_count = bvh4_node_count,
         .bvh4_bin_children = bvh4_bin_children,
         .bvh4_flat = bvh4_flat,
         .leaf_ranges = leaf_ranges,

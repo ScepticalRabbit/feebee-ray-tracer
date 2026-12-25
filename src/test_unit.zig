@@ -930,18 +930,137 @@ test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
     var tb_blas = try feebee.tinybvh.buildSingleBlas(alloc, &mesh, 0, 0, false);
     defer tb_blas.deinit(alloc);
 
-    // Count total MBVH<4> nodes (interior + leaves) in tinycurvebvh.
-    var tc_leaf_count: usize = 0;
-    for (tc_blas.bvh4_nodes) |node| {
-        for (0..4) |lane| {
-            const ch = node.child[lane];
-            if (ch != feebee.tinycurvebvh.invalid_child and
-                (ch & feebee.tinycurvebvh.leaf_bit) != 0)
-            {
-                tc_leaf_count += 1;
+    // Deep structural + floating-point parity check against tinybvh(c)'s raw BVH4_CPU buffer.
+    const tb_raw = try tb_blas.rawNodeBuffer();
+    const tc_raw = std.mem.sliceAsBytes(tc_blas.bvh4_flat);
+    try std.testing.expectEqual(tb_raw.len, tc_raw.len);
+
+    const TbBvh4Node = extern struct {
+        xmin: [4]F,
+        xmax: [4]F,
+        ymin: [4]F,
+        ymax: [4]F,
+        zmin: [4]F,
+        zmax: [4]F,
+        child: [4]u32,
+        perm: [4]u32,
+        _pad: [8]u32,
+    };
+    const TbTri4Leaf = extern struct {
+        v0x: [4]F,
+        v0y: [4]F,
+        v0z: [4]F,
+        e1x: [4]F,
+        e1y: [4]F,
+        e1z: [4]F,
+        e2x: [4]F,
+        e2y: [4]F,
+        e2z: [4]F,
+        prim_idx: [4]u64,
+    };
+    const tb_leaf_bit: u32 = 1 << 30;
+    const tb_empty_bit: u32 = 1 << 31;
+    const tb_idx_mask: u32 = 0x1FFF_FFFF;
+    const tol: F = 1.0e-12;
+
+    const Pair = struct { tc_blk: u32, tb_blk: u32 };
+    var stack: [512]Pair = undefined;
+    var sp: usize = 0;
+    stack[sp] = .{ .tc_blk = 0, .tb_blk = 0 };
+    sp += 1;
+
+    var checked_nodes: usize = 0;
+    var checked_leaves: usize = 0;
+    while (sp > 0) {
+        sp -= 1;
+        const pair = stack[sp];
+        const tc_node: *const feebee.tinycurvebvh.Bvh4Node = @ptrCast(
+            @alignCast(&tc_blas.bvh4_flat[pair.tc_blk]),
+        );
+        const tb_node: *const TbBvh4Node = @ptrCast(
+            @alignCast(&tb_raw[@as(usize, pair.tb_blk) * 64]),
+        );
+        checked_nodes += 1;
+
+        const tc_xmin: [4]F = tc_node.xmin;
+        const tc_xmax: [4]F = tc_node.xmax;
+        const tc_ymin: [4]F = tc_node.ymin;
+        const tc_ymax: [4]F = tc_node.ymax;
+        const tc_zmin: [4]F = tc_node.zmin;
+        const tc_zmax: [4]F = tc_node.zmax;
+
+        for (0..4) |ll| {
+            const tc_ch = tc_node.child[ll];
+            const tb_ch = tb_node.child[ll];
+            const tc_empty = (tc_ch == feebee.tinycurvebvh.invalid_child);
+            const tb_empty = (tb_ch & tb_empty_bit) != 0;
+            try std.testing.expectEqual(tb_empty, tc_empty);
+            if (tc_empty) {
+                continue;
+            }
+            try std.testing.expectApproxEqAbs(tb_node.xmin[ll], tc_xmin[ll], tol);
+            try std.testing.expectApproxEqAbs(tb_node.xmax[ll], tc_xmax[ll], tol);
+            try std.testing.expectApproxEqAbs(tb_node.ymin[ll], tc_ymin[ll], tol);
+            try std.testing.expectApproxEqAbs(tb_node.ymax[ll], tc_ymax[ll], tol);
+            try std.testing.expectApproxEqAbs(tb_node.zmin[ll], tc_zmin[ll], tol);
+            try std.testing.expectApproxEqAbs(tb_node.zmax[ll], tc_zmax[ll], tol);
+
+            const tc_is_leaf = (tc_ch & feebee.tinycurvebvh.leaf_bit) != 0;
+            const tb_is_leaf = (tb_ch & tb_leaf_bit) != 0;
+            try std.testing.expectEqual(tb_is_leaf, tc_is_leaf);
+
+            if (tc_is_leaf) {
+                const tc_l_blk = tc_ch & ~feebee.tinycurvebvh.leaf_bit;
+                const tb_l_blk = tb_ch & tb_idx_mask;
+                const tc_lf: *const feebee.tinycurvebvh.Tri4Leaf = @ptrCast(
+                    @alignCast(&tc_blas.bvh4_flat[tc_l_blk]),
+                );
+                const tb_lf: *const TbTri4Leaf = @ptrCast(
+                    @alignCast(&tb_raw[@as(usize, tb_l_blk) * 64]),
+                );
+                checked_leaves += 1;
+
+                const tc_v0x: [4]F = tc_lf.v0x;
+                const tc_v0y: [4]F = tc_lf.v0y;
+                const tc_v0z: [4]F = tc_lf.v0z;
+                const tc_e1x: [4]F = tc_lf.e1x;
+                const tc_e1y: [4]F = tc_lf.e1y;
+                const tc_e1z: [4]F = tc_lf.e1z;
+                const tc_e2x: [4]F = tc_lf.e2x;
+                const tc_e2y: [4]F = tc_lf.e2y;
+                const tc_e2z: [4]F = tc_lf.e2z;
+                for (0..4) |kk| {
+                    const is_valid = (tc_lf.valid_mask & (@as(u32, 1) << @intCast(kk))) != 0;
+                    if (is_valid) {
+                        try std.testing.expectApproxEqAbs(tb_lf.v0x[kk], tc_v0x[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.v0y[kk], tc_v0y[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.v0z[kk], tc_v0z[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e1x[kk], tc_e1x[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e1y[kk], tc_e1y[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e1z[kk], tc_e1z[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e2x[kk], tc_e2x[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e2y[kk], tc_e2y[kk], tol);
+                        try std.testing.expectApproxEqAbs(tb_lf.e2z[kk], tc_e2z[kk], tol);
+                        try std.testing.expectEqual(
+                            @as(u32, @intCast(tb_lf.prim_idx[kk])),
+                            tc_lf.elem_idx[kk],
+                        );
+                    } else {
+                        const last_valid: usize = @intCast(@popCount(tc_lf.valid_mask) - 1);
+                        try std.testing.expectEqual(@as(F, 0.0), tc_e1x[kk]);
+                        try std.testing.expectEqual(@as(F, 0.0), tc_e2x[kk]);
+                        try std.testing.expectEqual(
+                            tb_lf.prim_idx[last_valid],
+                            tb_lf.prim_idx[kk],
+                        );
+                    }
+                }
+            } else {
+                stack[sp] = .{ .tc_blk = tc_ch, .tb_blk = tb_ch & tb_idx_mask };
+                sp += 1;
             }
         }
     }
-    const tc_total_nodes = tc_blas.bvh4_nodes.len + tc_leaf_count;
-    try std.testing.expectEqual(tb_blas.node_count, tc_total_nodes);
+    try std.testing.expectEqual(tc_blas.bvh4_node_count, checked_nodes);
+    try std.testing.expectEqual(tb_blas.node_count, checked_nodes + checked_leaves);
 }

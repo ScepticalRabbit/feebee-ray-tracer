@@ -45,7 +45,7 @@ pub const Blas = union(enum) {
     pub fn nodeCount(self: *const Blas) usize {
         return switch (self.*) {
             .classic => |*sub| sub.tree_nodes.len,
-            .tinycurve => |*sub| sub.bvh4_nodes.len,
+            .tinycurve => |*sub| sub.bvh4_node_count,
             .tinybvh => |*sub| sub.node_count,
         };
     }
