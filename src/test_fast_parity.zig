@@ -7,6 +7,111 @@
 const std = @import("std");
 const feebee = @import("feebee");
 const F = feebee.F;
+const lm = feebee.lagomath;
+
+const default_fails_root = "fails";
+
+fn savePlanarTiff(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    out_dir: std.Io.Dir,
+    base_name: []const u8,
+    interleaved: []const F,
+    height: usize,
+    width: usize,
+    channels: usize,
+) !void {
+    var planar = try lm.NDArray(F).initFlat(alloc, &.{ channels, height, width });
+    defer {
+        alloc.free(planar.slice);
+        planar.deinit(alloc);
+    }
+    for (0..height) |rr| {
+        for (0..width) |cc| {
+            const src = (rr * width + cc) * channels;
+            for (0..channels) |ch| {
+                planar.set(&[_]usize{ ch, rr, cc }, interleaved[src + ch]);
+            }
+        }
+    }
+    if (channels == 1) {
+        try feebee.imageio.saveImage(
+            io,
+            out_dir,
+            base_name,
+            &planar,
+            0,
+            .{ .format = .tiff, .file_bits = 8, .scaling = .auto },
+            1,
+        );
+    } else {
+        for (0..channels) |ch| {
+            var ch_name_buf: [128]u8 = undefined;
+            const ch_name = try std.fmt.bufPrint(
+                &ch_name_buf,
+                "{s}_ch{d}",
+                .{ base_name, ch },
+            );
+            try feebee.imageio.saveImage(
+                io,
+                out_dir,
+                ch_name,
+                &planar,
+                ch,
+                .{ .format = .tiff, .file_bits = 8, .scaling = .auto },
+                1,
+            );
+        }
+    }
+}
+
+fn saveFailureComparison(
+    alloc: std.mem.Allocator,
+    io: std.Io,
+    case_name: []const u8,
+    cam_idx: usize,
+    frame_idx: usize,
+    actual: []const F,
+    gold: []const F,
+    height: usize,
+    width: usize,
+    channels: usize,
+) !void {
+    const prec_str = if (F == f32) "f32" else "f64";
+    const simd_str = if (feebee.buildconfig.default_simd == .on) "simdon" else "simdoff";
+    const dir_path = try std.fmt.allocPrint(
+        alloc,
+        "{s}/{s}_{s}_{s}",
+        .{ default_fails_root, prec_str, simd_str, case_name },
+    );
+    defer alloc.free(dir_path);
+
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, dir_path);
+    var out_dir = try cwd.openDir(io, dir_path, .{});
+    defer out_dir.close(io);
+
+    const diff = try alloc.alloc(F, actual.len);
+    defer alloc.free(diff);
+    for (0..actual.len) |ii| {
+        diff[ii] = @abs(actual[ii] - gold[ii]);
+    }
+
+    var base_buf: [64]u8 = undefined;
+    const base_name = try std.fmt.bufPrint(
+        &base_buf,
+        "cam{d}_frame{d}",
+        .{ cam_idx, frame_idx },
+    );
+    var ref_buf: [80]u8 = undefined;
+    const ref_name = try std.fmt.bufPrint(&ref_buf, "{s}_ref", .{base_name});
+    var diff_buf: [80]u8 = undefined;
+    const diff_name = try std.fmt.bufPrint(&diff_buf, "{s}_diff", .{base_name});
+
+    try savePlanarTiff(alloc, io, out_dir, base_name, actual, height, width, channels);
+    try savePlanarTiff(alloc, io, out_dir, ref_name, gold, height, width, channels);
+    try savePlanarTiff(alloc, io, out_dir, diff_name, diff, height, width, channels);
+}
 
 const ParityTolerance = struct {
     pixel_atol: F,
@@ -111,6 +216,18 @@ fn checkCaseParity(
                     "MISMATCH {s} [f{d} c{d}]: max_diff={e}, mae={e}, outliers={d}/{d}\n",
                     .{ case_name, ff, cc, max_diff, mae, diff_count, actual.len },
                 );
+                try saveFailureComparison(
+                    outer_alloc,
+                    io,
+                    case_name,
+                    cc,
+                    ff,
+                    actual,
+                    gold.data,
+                    height,
+                    width,
+                    channels,
+                );
             }
             try std.testing.expect(mae <= tol.max_mae);
             try std.testing.expect(outlier_frac <= tol.max_outlier_fraction);
@@ -185,7 +302,11 @@ test "fast parity: all 7 texture samplers" {
         "sampler_bspline",
         "sampler_quintic_spline",
     };
+    var any_failed = false;
     for (samplers) |name| {
-        try checkCaseParity(std.testing.allocator, std.testing.io, name, strict_1e12);
+        checkCaseParity(std.testing.allocator, std.testing.io, name, strict_1e12) catch {
+            any_failed = true;
+        };
     }
+    try std.testing.expect(!any_failed);
 }

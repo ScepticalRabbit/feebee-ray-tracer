@@ -213,6 +213,34 @@ pub fn loadLegacyFIMG(
     };
 }
 
+/// Save an interleaved `[row][col][chan]` float slice in legacy C++ Feebee `.fimg` format
+/// (`FIMG64\n<H> <W> <C>\n<raw little-endian f64>`).
+pub fn saveLegacyFIMG(
+    io: std.Io,
+    path: []const u8,
+    data: []const F,
+    height: usize,
+    width: usize,
+    channels: usize,
+) !void {
+    const cwd = std.Io.Dir.cwd();
+    var file = try cwd.createFile(io, path, .{ .truncate = true });
+    defer file.close(io);
+
+    var write_buf: [8192]u8 = undefined;
+    var file_writer = file.writer(io, &write_buf);
+    const writer = &file_writer.interface;
+
+    try writer.print("FIMG64\n{d} {d} {d}\n", .{ height, width, channels });
+    for (data) |val| {
+        const val_f64: f64 = @floatCast(val);
+        var raw_bytes: [8]u8 = undefined;
+        std.mem.writeInt(u64, &raw_bytes, @bitCast(val_f64), .little);
+        try writer.writeAll(&raw_bytes);
+    }
+    try file_writer.flush();
+}
+
 /// Convert a 5-D planar `[cam][frame][chan][row][col]` render output into a legacy
 /// interleaved `[row][col][chan]` slice for comparison against C++ Feebee gold `.fimg`.
 pub fn extractInterleavedFrame(
