@@ -46,26 +46,44 @@ fn checkFullCaseParity(
     var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, data_dir);
     defer loaded.deinit();
 
-    const channels: usize = if (loaded.config.grayscale) 1 else 3;
-    const img_size = loaded.config.image_height * loaded.config.image_width * channels;
-    const total_size = loaded.scene.frame_count * loaded.scene.cameras.len * img_size;
-    const pixels = try outer_alloc.alloc(F, total_size);
-    defer outer_alloc.free(pixels);
+    var batch = (try feebee.render(
+        outer_alloc,
+        io,
+        loaded.cameras,
+        loaded.meshes,
+        loaded.config,
+        null,
+    )).?;
+    defer {
+        outer_alloc.free(batch.slice);
+        batch.deinit(outer_alloc);
+    }
 
-    try feebee.renderScene(outer_alloc, io, &loaded.scene, &loaded.config, null, pixels);
+    for (0..loaded.frame_count) |ff| {
+        for (0..loaded.cameras.len) |cc| {
+            const cam = loaded.cameras[cc];
+            const channels: usize = @intCast(cam.render_format.channels());
+            const height: usize = @intCast(cam.pixels_num[1]);
+            const width: usize = @intCast(cam.pixels_num[0]);
 
-    for (0..loaded.scene.frame_count) |ff| {
-        for (0..loaded.scene.cameras.len) |cc| {
             const gold_path = try std.fmt.allocPrint(
                 local_alloc,
                 "gold/full/{s}/frame_{d}_cam_{d}.fimg",
                 .{ case_name, ff, cc },
             );
-            var gold = try feebee.imageio.loadFIMG(outer_alloc, io, gold_path);
+            var gold = try feebee.benchio.loadLegacyFIMG(outer_alloc, io, gold_path);
             defer gold.deinit(outer_alloc);
 
-            const base = (ff * loaded.scene.cameras.len + cc) * img_size;
-            const actual = pixels[base .. base + img_size];
+            const actual = try feebee.benchio.extractInterleavedFrame(
+                outer_alloc,
+                &batch,
+                cc,
+                ff,
+                height,
+                width,
+                channels,
+            );
+            defer outer_alloc.free(actual);
             try std.testing.expectEqual(gold.data.len, actual.len);
 
             var max_diff: F = 0.0;

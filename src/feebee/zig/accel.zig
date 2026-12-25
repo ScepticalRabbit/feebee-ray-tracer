@@ -10,6 +10,7 @@ const luca = @import("luca");
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const types = @import("types.zig");
+const sceneprep = @import("sceneprep.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
 const tinybvh = @import("tinybvh.zig");
@@ -49,6 +50,43 @@ pub const Blas = union(enum) {
             .tinybvh => |*sub| sub.node_count,
         };
     }
+
+    pub fn elemOrder(self: *const Blas) []const u32 {
+        return switch (self.*) {
+            .classic => |*sub| sub.elem_order,
+            .tinycurve => |*sub| sub.elem_order,
+            .tinybvh => &.{},
+        };
+    }
+
+    pub fn attachFrameData(
+        self: *Blas,
+        leaf_normals: []F,
+        shaders: luca.shadertypes.MeshShaderSetPrepared,
+        normal_type: luca.NormalType,
+        material: types.Material,
+    ) void {
+        switch (self.*) {
+            .classic => |*sub| {
+                sub.leaf_normals = leaf_normals;
+                sub.shaders = shaders;
+                sub.normal_type = normal_type;
+                sub.material = material;
+            },
+            .tinycurve => |*sub| {
+                sub.leaf_normals = leaf_normals;
+                sub.shaders = shaders;
+                sub.normal_type = normal_type;
+                sub.material = material;
+            },
+            .tinybvh => |*sub| {
+                sub.leaf_normals = leaf_normals;
+                sub.shaders = shaders;
+                sub.normal_type = normal_type;
+                sub.material = material;
+            },
+        }
+    }
 };
 
 pub const Tlas = struct {
@@ -62,6 +100,14 @@ pub const Tlas = struct {
         alloc.free(self.blases);
         alloc.free(self.tlas_nodes);
     }
+
+    pub fn totalNodes(self: *const Tlas) usize {
+        var total = self.tlas_nodes.len;
+        for (self.blases) |*blas| {
+            total += blas.nodeCount();
+        }
+        return total;
+    }
 };
 
 // --------------------------------------------------------------------------------------
@@ -70,44 +116,49 @@ pub const Tlas = struct {
 
 pub fn buildAccelerationStructures(
     outer_alloc: std.mem.Allocator,
-    scene: *const types.SceneDescriptor,
+    frame_alloc: std.mem.Allocator,
+    meshes: []const sceneprep.MeshStatic,
     frame_idx: usize,
 ) !Tlas {
     return buildAccelerationStructuresWithExecutor(
         outer_alloc,
+        frame_alloc,
         null,
-        scene,
+        meshes,
         frame_idx,
     );
 }
 
 pub fn buildAccelerationStructuresWithExecutor(
     outer_alloc: std.mem.Allocator,
+    frame_alloc: std.mem.Allocator,
     chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
-    scene: *const types.SceneDescriptor,
+    meshes: []const sceneprep.MeshStatic,
     frame_idx: usize,
 ) !Tlas {
     return buildAccelerationStructuresWithThreshold(
         outer_alloc,
+        frame_alloc,
         chunk_exec,
         scalingpolicy.bvh_parallel_elem_threshold,
-        scene,
+        meshes,
         frame_idx,
     );
 }
 
 pub fn buildAccelerationStructuresWithThreshold(
     outer_alloc: std.mem.Allocator,
+    frame_alloc: std.mem.Allocator,
     chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
-    scene: *const types.SceneDescriptor,
+    meshes: []const sceneprep.MeshStatic,
     frame_idx: usize,
 ) !Tlas {
-    if (scene.meshes.len > bvh.max_bvh_primitives) {
+    if (meshes.len > bvh.max_bvh_primitives) {
         return error.TooManyMeshes;
     }
-    for (scene.meshes) |mesh| {
-        if (mesh.element_count > bvh.max_bvh_primitives) {
+    for (meshes) |mesh| {
+        if (mesh.connect.getElemsNum() > bvh.max_bvh_primitives) {
             return error.TooManyElements;
         }
     }
@@ -116,7 +167,7 @@ pub fn buildAccelerationStructuresWithThreshold(
     defer local_arena.deinit();
     const local_alloc = local_arena.allocator();
 
-    const mesh_count = scene.meshes.len;
+    const mesh_count = meshes.len;
     const raw_blases = try outer_alloc.alloc(Blas, mesh_count);
     var built_count: usize = 0;
     errdefer {
@@ -131,10 +182,21 @@ pub fn buildAccelerationStructuresWithThreshold(
     const blas_indices = try local_alloc.alloc(usize, mesh_count);
     const enable_tinybvh_threading = chunk_exec != null and chunk_exec.?.workers_num > 1;
 
-    for (scene.meshes, 0..) |mesh, mm| {
+    for (meshes, 0..) |*mesh, mm| {
+        const coords_frame = try sceneprep.calcFrameCoords(frame_alloc, mesh, frame_idx);
+        const elem_coords = try sceneprep.gatherFrameElemCoords(
+            local_alloc,
+            &coords_frame,
+            &mesh.connect,
+        );
+        const geom = sceneprep.MeshGeomFrame{
+            .mesh_type = mesh.mesh_type,
+            .elem_count = mesh.connect.getElemsNum(),
+            .elem_coords = elem_coords,
+        };
         const resolved = try types.resolveMeshBvh(
             mesh.bvh,
-            types.isCurvedMesh(mesh.element_type),
+            mesh.mesh_type.isCurved(),
         );
         const blas_idx: i32 = @intCast(mm);
         raw_blases[mm] = switch (resolved) {
@@ -144,8 +206,7 @@ pub fn buildAccelerationStructuresWithThreshold(
                     local_alloc,
                     chunk_exec,
                     min_parallel_elems,
-                    &mesh,
-                    frame_idx,
+                    &geom,
                     blas_idx,
                     .{},
                 ),
@@ -156,8 +217,7 @@ pub fn buildAccelerationStructuresWithThreshold(
                     local_alloc,
                     chunk_exec,
                     min_parallel_elems,
-                    &mesh,
-                    frame_idx,
+                    &geom,
                     blas_idx,
                     .{ .highord_aabb_strat = .expand, .bezier_subdivs = 0 },
                 ),
@@ -168,8 +228,7 @@ pub fn buildAccelerationStructuresWithThreshold(
                     local_alloc,
                     chunk_exec,
                     min_parallel_elems,
-                    &mesh,
-                    frame_idx,
+                    &geom,
                     blas_idx,
                     .{ .highord_aabb_strat = .bezier, .bezier_subdivs = cfg.subdivs },
                 ),
@@ -177,14 +236,35 @@ pub fn buildAccelerationStructuresWithThreshold(
             .tinybvh => .{
                 .tinybvh = try tinybvh.buildSingleBlas(
                     outer_alloc,
-                    &mesh,
-                    frame_idx,
+                    &geom,
                     blas_idx,
                     enable_tinybvh_threading,
                 ),
             },
         };
         built_count += 1;
+
+        const elem_order = raw_blases[mm].elemOrder();
+        const leaf_normals = try sceneprep.prepareNormalsForElemOrder(
+            frame_alloc,
+            mesh.mesh_type,
+            mesh.normal_type,
+            &coords_frame,
+            &mesh.connect,
+            elem_order,
+        );
+        const shaders = try sceneprep.prepareShadersForElemOrder(
+            frame_alloc,
+            mesh,
+            elem_order,
+            frame_idx,
+        );
+        raw_blases[mm].attachFrameData(
+            leaf_normals,
+            shaders,
+            mesh.normal_type,
+            mesh.material,
+        );
 
         const box = raw_blases[mm].boundingBox();
         blas_aabbs[mm] = box;

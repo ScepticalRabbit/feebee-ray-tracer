@@ -20,8 +20,6 @@ const tinybvh = @import("tinybvh.zig");
 const accel = @import("accel.zig");
 const bvh_simd = @import("bvh_simd.zig");
 const intersect_simd = @import("intersect_simd.zig");
-const shapefun = @import("shapefun.zig");
-const texsampler = @import("texsampler.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -488,7 +486,7 @@ pub fn intersectCurvedElem(
     var converged = false;
 
     for (0..newton_iter_max) |_| {
-        const eval = shapefun.evalSurfAndJacobian(N, gh.vec[0], gh.vec[1], &nodes);
+        const eval = luca.shapefun.evalSurfAndJacobian(N, gh.vec[0], gh.vec[1], &nodes);
         const resid = ray.origin.add(ray.direction.mulScal(t_val)).sub(eval.point);
 
         if (ray_mod.vec3NormSq(resid) < res_tol_sq) {
@@ -545,8 +543,7 @@ pub fn intersectCurvedElem(
 pub fn intersectTlas(
     ray: ray_mod.Ray,
     scene_tlas: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     const BlasT = std.meta.Child(@TypeOf(scene_tlas.blases));
@@ -634,8 +631,7 @@ pub fn intersectTlas(
                 return finalizeClosestHit(
                     ray,
                     best_hit,
-                    shading,
-                    sampler_type,
+                    render_format,
                     hit_out,
                 );
             }
@@ -652,8 +648,7 @@ pub fn intersectTlas(
 noinline fn finalizeClosestHit(
     ray: ray_mod.Ray,
     best_hit: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     const win_blas = best_hit.mesh_blas orelse return false;
@@ -664,8 +659,7 @@ noinline fn finalizeClosestHit(
                     ray,
                     sub_blas,
                     best_hit,
-                    shading,
-                    sampler_type,
+                    render_format,
                     hit_out,
                 );
             },
@@ -675,8 +669,7 @@ noinline fn finalizeClosestHit(
         ray,
         win_blas,
         best_hit,
-        shading,
-        sampler_type,
+        render_format,
         hit_out,
     );
 }
@@ -685,8 +678,7 @@ fn finalizeClosestHitConcrete(
     ray: ray_mod.Ray,
     win_blas: anytype,
     best_hit: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     hit_out.t = best_hit.t;
@@ -695,19 +687,14 @@ fn finalizeClosestHitConcrete(
     hit_out.normal_surface = best_hit.geometric_normal;
     hit_out.emission = Vec3F.initZeros();
     hit_out.material = win_blas.material;
-    hit_out.object_type = win_blas.object_type;
     hit_out.hit_blas_idx = win_blas.blas_idx;
-    hit_out.hit_blas_priority = win_blas.priority;
-    hit_out.refractive_index = win_blas.refractive_index;
-    hit_out.thickness = win_blas.thickness;
     switch (win_blas.element_type) {
         inline else => |elem_type| overwriteHitElem(
             elem_type.getNodesNum(),
             @TypeOf(win_blas.*),
             win_blas,
             best_hit.elem_idx,
-            shading,
-            sampler_type,
+            render_format,
             hit_out,
         ),
     }
@@ -1032,7 +1019,7 @@ fn evaluateSurface(
     eta: F,
     nodes: *const [N]Vec3F,
 ) Vec3F {
-    const weights = shapefun.shapeWeights(N, xi, eta);
+    const weights = luca.shapefun.shapeWeights(N, xi, eta);
     var pt = Vec3F.initZeros();
     for (0..N) |ii| {
         pt = pt.add(nodes[ii].mulScal(weights[ii]));
@@ -1227,10 +1214,17 @@ fn overwriteHitElem(
     comptime BlasT: type,
     mesh_blas: *const BlasT,
     elem_idx: usize,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) void {
+    const xi: F = if (N == 3)
+        hit_out.elem_interp_coords.vec[1]
+    else
+        hit_out.elem_interp_coords.vec[0];
+    const eta: F = if (N == 3)
+        hit_out.elem_interp_coords.vec[2]
+    else
+        hit_out.elem_interp_coords.vec[1];
     const weights: [N]F = if (N == 3)
         .{
             hit_out.elem_interp_coords.vec[0],
@@ -1238,67 +1232,80 @@ fn overwriteHitElem(
             hit_out.elem_interp_coords.vec[2],
         }
     else
-        shapefun.shapeWeights(
-            N,
-            hit_out.elem_interp_coords.vec[0],
-            hit_out.elem_interp_coords.vec[1],
-        );
+        luca.shapefun.shapeWeights(N, xi, eta);
 
-    switch (mesh_blas.surface_type) {
-        .solid_color => {
-            const col_base = elem_idx * types.node_coords_dim;
-            hit_out.face_color = Vec3F.initSlice(
-                mesh_blas.leaf_attrs[col_base .. col_base + 3],
-            );
+    switch (mesh_blas.normal_type) {
+        .none => {
+            hit_out.normal_shading = hit_out.normal_surface;
         },
-        .texture => {
-            const uv_base = elem_idx * N * types.uv_coords_dim;
-            var uv_acc = Vec2F.initZeros();
-            for (0..N) |nn| {
-                const u_val = mesh_blas.leaf_attrs[uv_base + nn * 2 + 0];
-                const v_val = mesh_blas.leaf_attrs[uv_base + nn * 2 + 1];
-                uv_acc.vec[0] += weights[nn] * u_val;
-                uv_acc.vec[1] += weights[nn] * v_val;
+        .exact => {
+            if (N == 4) {
+                const coord_base = elem_idx * N * types.node_coords_dim;
+                var node_coords: [N]Vec3F = undefined;
+                for (0..N) |nn| {
+                    node_coords[nn] = Vec3F.initSlice(
+                        mesh_blas.leaf_coords[coord_base + nn * 3 .. coord_base + nn * 3 + 3],
+                    );
+                }
+                const jac = luca.shapefun.faceJacobian(N, xi, eta, &node_coords);
+                hit_out.normal_shading = ray_mod.vec3Cross(jac.d_xi, jac.d_eta);
+            } else {
+                hit_out.normal_shading = hit_out.normal_surface;
             }
-            hit_out.face_color = texsampler.sampleTexture(
-                sampler_type,
-                mesh_blas.texture,
-                uv_acc,
-            );
+        },
+        .avg, .angle_avg => {
+            const norm_base = elem_idx * 3 * N;
+            var nx: F = 0.0;
+            var ny: F = 0.0;
+            var nz: F = 0.0;
+            inline for (0..N) |nn| {
+                const w_val = weights[nn];
+                nx += w_val * mesh_blas.leaf_normals[norm_base + 0 * N + nn];
+                ny += w_val * mesh_blas.leaf_normals[norm_base + 1 * N + nn];
+                nz += w_val * mesh_blas.leaf_normals[norm_base + 2 * N + nn];
+            }
+            hit_out.normal_shading = lm.initVec3(F, nx, ny, nz);
         },
     }
 
-    if (shading == .flat) {
-        hit_out.normal_shading = hit_out.normal_surface;
-        return;
-    }
+    const role = std.meta.activeTag(render_format);
+    const num_ch: usize = @intCast(render_format.channels());
+    const hit_pt = luca.shadereval.HitEvalPoint(N){
+        .elem_idx = elem_idx,
+        .weights = weights,
+        .xi = xi,
+        .eta = eta,
+        .world_pos = hit_out.point_intersection.vec,
+        .normal = ray_mod.vec3StableNormalized(hit_out.normal_shading).vec,
+    };
 
-    if (shading == .angle_averaged or N == 3) {
-        const norm_base = elem_idx * N * types.node_coords_dim;
-        var norm_acc = Vec3F.initZeros();
-        for (0..N) |nn| {
-            const n_vec = Vec3F.initSlice(
-                mesh_blas.leaf_normals[norm_base + nn * 3 .. norm_base + nn * 3 + 3],
-            );
-            norm_acc = norm_acc.add(n_vec.mulScal(weights[nn]));
+    if (luca.shaderops.selectShader(
+        luca.shadertypes.ShaderMonoPrepared,
+        luca.shadertypes.ShaderPipePrepared,
+        &mesh_blas.shaders,
+        role,
+    )) |selected| {
+        switch (selected) {
+            .direct => |mono| {
+                hit_out.channels[0] = luca.shadereval.evalMonoHit(N, mono, hit_pt);
+            },
+            .pipe => |pipe| {
+                luca.shadereval.evalPipeHit(
+                    N,
+                    pipe,
+                    hit_pt,
+                    hit_out.channels[0..num_ch],
+                );
+            },
         }
-        hit_out.normal_shading = norm_acc;
-        return;
+    } else {
+        for (0..num_ch) |cc| {
+            hit_out.channels[cc] = 0.0;
+        }
     }
 
-    // Blended shading for non-TRI3 elements: compute exact face Jacobian normal.
-    const coord_base = elem_idx * N * types.node_coords_dim;
-    var node_coords: [N]Vec3F = undefined;
-    for (0..N) |nn| {
-        node_coords[nn] = Vec3F.initSlice(
-            mesh_blas.leaf_coords[coord_base + nn * 3 .. coord_base + nn * 3 + 3],
-        );
-    }
-    const jac = shapefun.faceJacobian(
-        N,
-        hit_out.elem_interp_coords.vec[0],
-        hit_out.elem_interp_coords.vec[1],
-        &node_coords,
-    );
-    hit_out.normal_shading = ray_mod.vec3Cross(jac.d_xi, jac.d_eta);
+    hit_out.face_color = if (render_format == .rgb)
+        lm.initVec3(F, hit_out.channels[0], hit_out.channels[1], hit_out.channels[2])
+    else
+        lm.initVec3(F, hit_out.channels[0], hit_out.channels[0], hit_out.channels[0]);
 }

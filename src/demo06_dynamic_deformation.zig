@@ -13,8 +13,7 @@ pub fn main(init: std.process.Init) !void {
         init.io,
         "data/fast/ex3g_dynamic_fast",
         "out/demo06_dynamic_deformation",
-        .tiff_8bit,
-        .bit_8,
+        .{ .format = .tiff, .file_bits = 8, .scaling = .{ .fixed = .{ 0.0, 1.0 } } },
         .mono,
     );
 }

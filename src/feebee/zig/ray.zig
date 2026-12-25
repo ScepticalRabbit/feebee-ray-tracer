@@ -5,11 +5,11 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
-const sobol = @import("sobol.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -120,7 +120,7 @@ pub inline fn primaryRayThinLens(
     pixel_sample: Vec3F,
     defocus_row_0: Vec3F,
     defocus_row_1: Vec3F,
-    sampler: sobol.SobolSampler,
+    sampler: luca.SobolSampler,
 ) Ray {
     const lens_uv = sampler.lensSample();
     const disk = concentricDiskSample(2.0 * lens_uv[0] - 1.0, 2.0 * lens_uv[1] - 1.0);

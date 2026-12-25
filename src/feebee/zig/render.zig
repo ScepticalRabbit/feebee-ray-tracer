@@ -1,6 +1,5 @@
 // --------------------------------------------------------------------------------------
 // Feebee: A Native Zig Ray Tracer for Scientific Camera Simulation and DIC
-// Ported from C++ Feebee rtrender.h / rtrender.cpp / rtmain.cpp
 //
 // Copyright (c) 2025-2026 The Computer Aided Validation Team
 // Licensed under the MIT License (see LICENSE file for details)
@@ -12,126 +11,258 @@ const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
-const sobol = @import("sobol.zig");
 const types = @import("types.zig");
+const sceneprep = @import("sceneprep.zig");
 const accel = @import("accel.zig");
 const intersect = @import("intersect.zig");
 const materials = @import("materials.zig");
-const imageio = @import("imageio.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 
+const CameraPrepared = luca.cameraprojops.CameraPrepared;
+const Timestamp = std.Io.Clock.Timestamp;
+
 // --------------------------------------------------------------------------------------
-// Public Constants & Public Types
+// Public Constants
 // --------------------------------------------------------------------------------------
 
 pub const max_ray_stack: usize = 128;
+const psf_tile_px: usize = 32;
 
 // --------------------------------------------------------------------------------------
 // Public Entry-Point Functions
 // --------------------------------------------------------------------------------------
 
-pub fn validateSceneAndConfig(
-    scene: *const types.SceneDescriptor,
-    config: *const types.RenderConfig,
-) !void {
-    if (scene.meshes.len == 0 or scene.cameras.len == 0 or scene.frame_count == 0) {
-        return error.InvalidScene;
-    }
-    if (!std.math.isFinite(scene.refractive_index) or scene.refractive_index <= 0.0) {
-        return error.InvalidScene;
-    }
-    if (config.image_height == 0 or config.image_width == 0 or config.samples == 0) {
-        return error.InvalidConfig;
-    }
-    if (config.min_samples == 0 or config.min_samples > config.samples) {
-        return error.InvalidConfig;
-    }
-    if (!std.math.isFinite(config.adaptive_error_threshold) or
-        config.adaptive_error_threshold < 0.0)
-    {
-        return error.InvalidConfig;
-    }
-    if (config.max_depth == 0) {
-        return error.InvalidConfig;
+pub fn calcAllFramesImageDims(
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+) ![5]usize {
+    try sceneprep.validateInputs(cam_inps, meshes, config);
+    const num_frames = sceneprep.countFrames(meshes, cam_inps);
+    const max_ch = sceneprep.countMaxChannels(cam_inps);
+
+    var stack_pixels: [64][2]u32 = undefined;
+    if (cam_inps.len <= stack_pixels.len) {
+        for (cam_inps, 0..) |cam, cc| {
+            stack_pixels[cc] = cam.pixels_num;
+        }
+        return luca.imageops.calcImageBatchDims(
+            stack_pixels[0..cam_inps.len],
+            num_frames,
+            max_ch,
+        );
     }
 
-    for (scene.meshes) |mesh| {
-        if (mesh.element_count == 0) {
-            return error.InvalidMesh;
-        }
-        const resolved_bvh = try types.resolveMeshBvh(
-            mesh.bvh,
-            types.isCurvedMesh(mesh.element_type),
-        );
-        if (resolved_bvh == .tinybvh and mesh.element_type != .tri3) {
-            return error.TinyBvhOnlySupportsTri3;
-        }
-        const nodes = mesh.element_type.getNodesNum();
-        const req_coords = scene.frame_count * mesh.element_count * nodes * 3;
-        if (mesh.coordinates.len < req_coords or mesh.normals.len < req_coords) {
-            return error.InvalidMesh;
-        }
-        if (mesh.priority < 0) {
-            return error.InvalidMesh;
-        }
-        if (mesh.material == .refractive and
-            (!std.math.isFinite(mesh.refractive_index) or mesh.refractive_index <= 0.0))
-        {
-            return error.InvalidMesh;
-        }
-        switch (mesh.surface_type) {
-            .solid_color => {
-                const req_cols = scene.frame_count * mesh.element_count * 3;
-                if (mesh.colors.len < req_cols) {
-                    return error.InvalidMesh;
-                }
-            },
-            .texture => {
-                const req_uvs = mesh.element_count * nodes * 2;
-                const req_tex = mesh.texture.height * mesh.texture.width;
-                if (mesh.texture.height == 0 or mesh.texture.width == 0 or
-                    mesh.uvs.len < req_uvs or mesh.texture.data.len < req_tex)
-                {
-                    return error.InvalidMesh;
-                }
-            },
-        }
+    var max_cols: u32 = 0;
+    var max_rows: u32 = 0;
+    for (cam_inps) |cam| {
+        max_cols = @max(max_cols, cam.pixels_num[0]);
+        max_rows = @max(max_rows, cam.pixels_num[1]);
     }
+    return .{
+        cam_inps.len,
+        num_frames,
+        @as(usize, max_ch),
+        @as(usize, max_rows),
+        @as(usize, max_cols),
+    };
 }
 
-/// Render all frames and cameras into `out_pixels` (optional) and/or `file_output`.
-/// `out_pixels`, if non-null, must have length
-/// `frame_count * camera_count * image_height * image_width * (grayscale ? 1 : 3)`.
-pub fn renderScene(
+pub fn render(
     outer_alloc: std.mem.Allocator,
-    io: std.Io,
-    scene: *const types.SceneDescriptor,
-    config: *const types.RenderConfig,
-    file_output: ?types.FileOutputConfig,
-    out_pixels: ?[]F,
+    user_io: std.Io,
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+    out_dir_path: ?[]const u8,
+) !?lm.NDArray(F) {
+    return renderAdvanced(
+        outer_alloc,
+        user_io,
+        cam_inps,
+        meshes,
+        config,
+        out_dir_path,
+        .{},
+    );
+}
+
+pub fn renderInto(
+    outer_alloc: std.mem.Allocator,
+    user_io: std.Io,
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+    out_dir_path: ?[]const u8,
+    images_arr: *lm.NDArray(F),
 ) !void {
-    try validateSceneAndConfig(scene, config);
-    if (out_pixels == null and file_output == null) {
-        return error.InvalidOutput;
+    try renderAdvancedInto(
+        outer_alloc,
+        user_io,
+        cam_inps,
+        meshes,
+        config,
+        out_dir_path,
+        images_arr,
+        .{},
+    );
+}
+
+pub fn renderAdvanced(
+    outer_alloc: std.mem.Allocator,
+    user_io: std.Io,
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+    out_dir_path: ?[]const u8,
+    options: types.RenderAdvancedOptions,
+) !?lm.NDArray(F) {
+    const dims = try calcAllFramesImageDims(cam_inps, meshes, config);
+    if (config.save_strategy == .disk) {
+        try renderCore(
+            outer_alloc,
+            user_io,
+            cam_inps,
+            meshes,
+            config,
+            out_dir_path,
+            null,
+            dims,
+            options,
+        );
+        return null;
     }
 
-    const channels: usize = if (config.grayscale) 1 else 3;
-    const image_size = config.image_height * config.image_width * channels;
-    const total_size = scene.frame_count * scene.cameras.len * image_size;
-    if (out_pixels) |buf| {
-        if (buf.len < total_size) {
-            return error.OutputBufferTooSmall;
+    var images_arr = try luca.imageops.initImageBatchArray(outer_alloc, dims);
+    errdefer {
+        outer_alloc.free(images_arr.slice);
+        images_arr.deinit(outer_alloc);
+    }
+
+    try renderCore(
+        outer_alloc,
+        user_io,
+        cam_inps,
+        meshes,
+        config,
+        out_dir_path,
+        &images_arr,
+        dims,
+        options,
+    );
+    return images_arr;
+}
+
+pub fn renderAdvancedInto(
+    outer_alloc: std.mem.Allocator,
+    user_io: std.Io,
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+    out_dir_path: ?[]const u8,
+    images_arr: *lm.NDArray(F),
+    options: types.RenderAdvancedOptions,
+) !void {
+    const dims = try calcAllFramesImageDims(cam_inps, meshes, config);
+    try luca.imageops.validateImageBatchArray(images_arr, dims);
+    try renderCore(
+        outer_alloc,
+        user_io,
+        cam_inps,
+        meshes,
+        config,
+        out_dir_path,
+        images_arr,
+        dims,
+        options,
+    );
+}
+
+// --------------------------------------------------------------------------------------
+// Core Render Orchestration
+// --------------------------------------------------------------------------------------
+
+fn elapsedNs(start: Timestamp, end: Timestamp) u64 {
+    const dur = start.durationTo(end);
+    const ns = dur.raw.nanoseconds;
+    return if (ns > 0) @intCast(ns) else 0;
+}
+
+fn renderCore(
+    outer_alloc: std.mem.Allocator,
+    user_io: std.Io,
+    cam_inps: []const types.CameraInput,
+    meshes: []const types.MeshInput,
+    config: types.RenderConfig,
+    out_dir_path: ?[]const u8,
+    images_arr_opt: ?*lm.NDArray(F),
+    dims: [5]usize,
+    options: types.RenderAdvancedOptions,
+) !void {
+    const total_start = Timestamp.now(user_io, .awake);
+    const num_cams = dims[0];
+    const num_frames = dims[1];
+    const max_ch = dims[2];
+    const max_rows = dims[3];
+    const max_cols = dims[4];
+
+    if (options.bench_capture) |caps| {
+        if (caps.len < num_frames * num_cams) {
+            return error.BenchCaptureTooSmall;
         }
     }
 
-    var local_arena = std.heap.ArenaAllocator.init(outer_alloc);
-    defer local_arena.deinit();
-    const local_alloc = local_arena.allocator();
+    const need_disk = config.save_strategy == .disk or config.save_strategy == .both;
+    var out_dir_opt: ?std.Io.Dir = null;
+    defer if (out_dir_opt) |*dir| {
+        dir.close(user_io);
+    };
+    if (need_disk) {
+        const dir_path = out_dir_path orelse return error.MissingOutputDirPath;
+        const cwd = std.Io.Dir.cwd();
+        try cwd.createDirPath(user_io, dir_path);
+        out_dir_opt = try cwd.openDir(user_io, dir_path, .{});
+    }
 
-    const scratch_img: ?[]F = if (out_pixels == null)
-        try local_alloc.alloc(F, image_size)
-    else
-        null;
+    var static_arena = std.heap.ArenaAllocator.init(outer_alloc);
+    defer static_arena.deinit();
+    const static_alloc = static_arena.allocator();
+
+    const active_roles = sceneprep.collectActiveRoles(cam_inps);
+    const mf_channels = sceneprep.maxMultifieldChannels(cam_inps);
+    const static_meshes = try static_alloc.alloc(sceneprep.MeshStatic, meshes.len);
+    for (meshes, 0..) |*mesh_inp, mm| {
+        static_meshes[mm] = try sceneprep.createMeshStaticFromInput(
+            static_alloc,
+            mesh_inp,
+            active_roles,
+            mf_channels,
+        );
+    }
+
+    const prep_cameras = try static_alloc.alloc(CameraPrepared, num_cams);
+    var built_cams: usize = 0;
+    defer {
+        for (0..built_cams) |cc| {
+            prep_cameras[cc].deinit(outer_alloc);
+        }
+    }
+    for (cam_inps, 0..) |cam_inp, cc| {
+        prep_cameras[cc] = try CameraPrepared.init(outer_alloc, cam_inp.asLuca());
+        built_cams += 1;
+    }
+
+    var scratch_frame_opt: ?lm.NDArray(F) = null;
+    defer if (scratch_frame_opt) |*arr| {
+        outer_alloc.free(arr.slice);
+        arr.deinit(outer_alloc);
+    };
+    if (images_arr_opt == null) {
+        scratch_frame_opt = try lm.NDArray(F).initFlat(
+            outer_alloc,
+            &.{ max_ch, max_rows, max_cols },
+        );
+    }
 
     const requested_workers = scalingpolicy.availableThreadBudget(config.parallel);
     var thread_pool: ?scalingpolicy.ManagedThreadPool = if (requested_workers > 1)
@@ -146,127 +277,215 @@ pub fn renderScene(
     else
         null;
 
-    for (0..scene.frame_count) |ff| {
+    const prep_end = Timestamp.now(user_io, .awake);
+    var e2e = types.EndToEndTimes{
+        .scene_prep_ns = elapsedNs(total_start, prep_end),
+    };
+
+    var frame_arena = std.heap.ArenaAllocator.init(outer_alloc);
+    defer frame_arena.deinit();
+
+    for (0..num_frames) |ff| {
+        _ = frame_arena.reset(.retain_capacity);
+        const frame_alloc = frame_arena.allocator();
+
+        const bvh_start = Timestamp.now(user_io, .awake);
         const exec_ptr: ?*luca.parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
             exec
         else
             null;
         var tlas = try accel.buildAccelerationStructuresWithExecutor(
             outer_alloc,
+            frame_alloc,
             exec_ptr,
-            scene,
+            static_meshes,
             ff,
         );
         defer tlas.deinit(outer_alloc);
-        try renderFrameCameras(
-            io,
-            &chunk_exec,
-            scene,
-            &tlas,
-            config,
-            file_output,
-            out_pixels,
-            scratch_img,
-            image_size,
-            channels,
-            ff,
-        );
+        const bvh_end = Timestamp.now(user_io, .awake);
+        const bvh_ns = elapsedNs(bvh_start, bvh_end);
+        e2e.bvh_build_ns += bvh_ns;
+        const bvh_nodes = tlas.totalNodes();
+
+        for (cam_inps, 0..) |cam_inp, cc| {
+            const cam_prep = &prep_cameras[cc];
+            var frame_view = if (images_arr_opt) |batch|
+                try luca.imageops.frameImageView(outer_alloc, batch, cc, ff)
+            else
+                scratch_frame_opt.?;
+            defer if (images_arr_opt != null) {
+                frame_view.deinit(outer_alloc);
+            };
+
+            const rend_start = Timestamp.now(user_io, .awake);
+            const primary_rays = try renderCameraImage(
+                outer_alloc,
+                exec_ptr,
+                &cam_inp,
+                cam_prep,
+                &tlas,
+                config.ambient_refractive_index,
+                &frame_view,
+            );
+            const rend_end = Timestamp.now(user_io, .awake);
+            const rend_ns = elapsedNs(rend_start, rend_end);
+            e2e.render_ns += rend_ns;
+
+            var save_ns: u64 = 0;
+            if (need_disk) {
+                const save_start = Timestamp.now(user_io, .awake);
+                const cam_ch = cam_inp.render_format.channels();
+                const save_ch: usize = if (cam_inp.render_format == .rgb) 3 else 1;
+                var save_view = try subImageView(
+                    outer_alloc,
+                    &frame_view,
+                    @intCast(cam_ch),
+                    @intCast(cam_inp.pixels_num[1]),
+                    @intCast(cam_inp.pixels_num[0]),
+                );
+                defer save_view.deinit(outer_alloc);
+
+                try luca.imageio.saveImages(
+                    user_io,
+                    out_dir_opt,
+                    cc,
+                    ff,
+                    cam_ch,
+                    &save_view,
+                    save_ch,
+                    cam_inp.output_files,
+                    config.output_name_format,
+                );
+                const save_end = Timestamp.now(user_io, .awake);
+                save_ns = elapsedNs(save_start, save_end);
+                e2e.save_ns += save_ns;
+            }
+
+            if (options.bench_capture) |caps| {
+                caps[ff * num_cams + cc] = .{
+                    .bvh_build_ns = if (cc == 0) bvh_ns else 0,
+                    .render_ns = rend_ns,
+                    .save_ns = save_ns,
+                    .primary_rays = primary_rays,
+                    .bvh_nodes = bvh_nodes,
+                };
+            }
+        }
+    }
+
+    const total_end = Timestamp.now(user_io, .awake);
+    e2e.total_ns = elapsedNs(total_start, total_end);
+    if (options.end_to_end_capture) |out_e2e| {
+        out_e2e.* = e2e;
     }
 }
 
-fn renderFrameCameras(
-    io: std.Io,
-    chunk_exec: *?luca.parachunkexec.ParaChunkExecutor,
-    scene: *const types.SceneDescriptor,
-    tlas: anytype,
-    config: *const types.RenderConfig,
-    file_output: ?types.FileOutputConfig,
-    out_pixels: ?[]F,
-    scratch_img: ?[]F,
-    image_size: usize,
+fn subImageView(
+    outer_alloc: std.mem.Allocator,
+    frame_view: *const lm.NDArray(F),
     channels: usize,
-    ff: usize,
-) !void {
-    for (scene.cameras, 0..) |camera, cc| {
-        const img_slice: []F = if (out_pixels) |buf| blk: {
-            const base = (ff * scene.cameras.len + cc) * image_size;
-            break :blk buf[base .. base + image_size];
-        } else scratch_img.?;
+    rows: usize,
+    cols: usize,
+) !lm.NDArray(F) {
+    const view_dims = try outer_alloc.dupe(usize, &.{ channels, rows, cols });
+    errdefer outer_alloc.free(view_dims);
+    const view_strides = try outer_alloc.dupe(usize, frame_view.strides);
+    return .{
+        .slice = frame_view.slice,
+        .dims = view_dims,
+        .strides = view_strides,
+    };
+}
 
-        if (chunk_exec.*) |*exec| {
-            renderImage(
-                exec,
-                &camera,
-                tlas,
-                scene.refractive_index,
-                config,
-                img_slice,
-            );
-        } else {
-            renderImageSingleThread(
-                &camera,
-                tlas,
-                scene.refractive_index,
-                config,
-                img_slice,
-            );
-        }
+// --------------------------------------------------------------------------------------
+// Per-Camera Rendering Dispatch
+// --------------------------------------------------------------------------------------
 
-        if (file_output) |fout| {
-            var name_buf: [128]u8 = undefined;
-            const base_name = try std.fmt.bufPrint(
-                &name_buf,
-                "rtimage_{d}_cam{d}",
-                .{ ff, cc },
+pub fn renderCameraImage(
+    outer_alloc: std.mem.Allocator,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
+    cam_inp: *const types.CameraInput,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    ambient_ri: F,
+    frame_view: *lm.NDArray(F),
+) !u64 {
+    const width: usize = @intCast(cam_inp.pixels_num[0]);
+    const height: usize = @intCast(cam_inp.pixels_num[1]);
+
+    switch (cam_inp.mode) {
+        .ray_cast => |opts| {
+            if (cam_prep.prep_psf.mode != .identity_fast) {
+                try renderRayCastPSF(
+                    outer_alloc,
+                    chunk_exec,
+                    cam_inp.render_format,
+                    opts,
+                    cam_prep,
+                    scene_tlas,
+                    frame_view,
+                );
+            } else {
+                renderRowsDispatch(
+                    chunk_exec,
+                    cam_inp,
+                    cam_prep,
+                    scene_tlas,
+                    ambient_ri,
+                    height,
+                    frame_view,
+                );
+            }
+            const sub: u64 = @intCast(opts.sub_sample);
+            return @as(u64, @intCast(width)) * @as(u64, @intCast(height)) * sub * sub;
+        },
+        .ray_trace => |opts| {
+            renderRowsDispatch(
+                chunk_exec,
+                cam_inp,
+                cam_prep,
+                scene_tlas,
+                ambient_ri,
+                height,
+                frame_view,
             );
-            try imageio.saveFeebeeImage(
-                io,
-                fout.out_dir,
-                base_name,
-                img_slice,
-                config.image_height,
-                config.image_width,
-                channels,
-                fout.format,
-                fout.bit_depth,
-                fout.channel_count,
-            );
-        }
+            return @as(u64, @intCast(width)) *
+                @as(u64, @intCast(height)) *
+                @as(u64, @intCast(opts.samples));
+        },
     }
 }
 
-pub fn renderImage(
-    chunk_exec: *luca.parachunkexec.ParaChunkExecutor,
-    camera: *const types.CameraDescriptor,
-    scene_tlas: anytype,
-    scene_ri: F,
-    config: *const types.RenderConfig,
-    out_image: []F,
+fn renderRowsDispatch(
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
+    cam_inp: *const types.CameraInput,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    ambient_ri: F,
+    height: usize,
+    frame_view: *lm.NDArray(F),
 ) void {
-    const TlasPtr = @TypeOf(scene_tlas);
-    const height = config.image_height;
-    if (chunk_exec.workers_num <= 1 or height <= 1) {
+    if (chunk_exec == null or chunk_exec.?.workers_num <= 1 or height <= 1) {
         renderRowRange(
-            camera,
+            cam_inp,
+            cam_prep,
             scene_tlas,
-            scene_ri,
-            config,
+            ambient_ri,
             0,
             height,
-            out_image,
+            frame_view,
         );
         return;
     }
 
-    const RenderRowCtx = struct {
-        camera: *const types.CameraDescriptor,
-        scene_tlas: TlasPtr,
-        scene_ri: F,
-        config: *const types.RenderConfig,
-        out_image: []F,
+    const RowCtx = struct {
+        cam_inp: *const types.CameraInput,
+        cam_prep: *const CameraPrepared,
+        scene_tlas: *const accel.Tlas,
+        ambient_ri: F,
+        frame_view: *lm.NDArray(F),
     };
-
-    const RenderRowAdapter = struct {
+    const RowAdapter = struct {
         fn run(
             ctx_ptr: *anyopaque,
             worker_idx: usize,
@@ -274,268 +493,582 @@ pub fn renderImage(
             row_end: usize,
         ) void {
             _ = worker_idx;
-            const ctx: *const RenderRowCtx = @ptrCast(@alignCast(ctx_ptr));
+            const ctx: *const RowCtx = @ptrCast(@alignCast(ctx_ptr));
             renderRowRange(
-                ctx.camera,
+                ctx.cam_inp,
+                ctx.cam_prep,
                 ctx.scene_tlas,
-                ctx.scene_ri,
-                ctx.config,
+                ctx.ambient_ri,
                 row_start,
                 row_end,
-                ctx.out_image,
+                ctx.frame_view,
             );
         }
     };
 
-    var row_ctx = RenderRowCtx{
-        .camera = camera,
+    var row_ctx = RowCtx{
+        .cam_inp = cam_inp,
+        .cam_prep = cam_prep,
         .scene_tlas = scene_tlas,
-        .scene_ri = scene_ri,
-        .config = config,
-        .out_image = out_image,
+        .ambient_ri = ambient_ri,
+        .frame_view = frame_view,
     };
-
+    const exec = chunk_exec.?;
     const eff_workers = scalingpolicy.renderWorkers(
-        @intCast(@min(chunk_exec.workers_num, std.math.maxInt(u16))),
+        @intCast(@min(exec.workers_num, std.math.maxInt(u16))),
         height,
     );
     const grain_size = scalingpolicy.scanlineGrainSize(height, eff_workers);
     luca.parachunkexec.runDynRange(
-        chunk_exec,
+        exec,
         @ptrCast(&row_ctx),
-        RenderRowAdapter.run,
+        RowAdapter.run,
         height,
         grain_size,
     );
 }
 
-pub fn renderImageSingleThread(
-    camera: *const types.CameraDescriptor,
-    scene_tlas: anytype,
-    scene_ri: F,
-    config: *const types.RenderConfig,
-    out_image: []F,
-) void {
-    renderRowRange(
-        camera,
-        scene_tlas,
-        scene_ri,
-        config,
-        0,
-        config.image_height,
-        out_image,
-    );
-}
-
-// --------------------------------------------------------------------------------------
-// Private Helper Functions
-// --------------------------------------------------------------------------------------
-
-fn castPrimaryRay(
-    primary_ray: ray_mod.Ray,
-    scene_tlas: anytype,
-    config: *const types.RenderConfig,
-) Vec3F {
-    var hit = types.HitRecord{};
-    if (intersect.intersectTlas(
-        primary_ray,
-        scene_tlas,
-        config.shading,
-        config.texture_sampler,
-        &hit,
-    )) {
-        return hit.face_color;
-    }
-    return config.background_color;
-}
-
-fn writePixelColor(
-    pixel_color_in: Vec3F,
-    pixel_idx: usize,
-    grayscale: bool,
-    out_image: []F,
-) void {
-    var pixel_color = pixel_color_in;
-    for (0..3) |ch| {
-        pixel_color.vec[ch] = std.math.clamp(
-            pixel_color.vec[ch],
-            @as(F, 0.0),
-            @as(F, 1.0),
-        );
-    }
-    if (grayscale) {
-        const gray: F = 0.2126 * pixel_color.vec[0] +
-            0.7152 * pixel_color.vec[1] +
-            0.0722 * pixel_color.vec[2];
-        out_image[pixel_idx] = gray;
-    } else {
-        const base = pixel_idx * 3;
-        out_image[base + 0] = pixel_color.vec[0];
-        out_image[base + 1] = pixel_color.vec[1];
-        out_image[base + 2] = pixel_color.vec[2];
-    }
-}
-
 fn renderRowRange(
-    camera: *const types.CameraDescriptor,
-    scene_tlas: anytype,
-    scene_ri: F,
-    config: *const types.RenderConfig,
+    cam_inp: *const types.CameraInput,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    ambient_ri: F,
     row_start: usize,
     row_end: usize,
-    out_image: []F,
+    frame_view: *lm.NDArray(F),
 ) void {
-    switch (config.ray_mode) {
-        inline else => |rm| switch (config.sample_mode) {
-            inline else => |sm| renderRowRangeMode(
-                rm,
-                sm,
-                camera,
-                scene_tlas,
-                scene_ri,
-                config,
-                row_start,
-                row_end,
-                out_image,
-            ),
+    switch (cam_inp.mode) {
+        .ray_cast => |opts| renderRowRangeRayCast(
+            cam_inp.render_format,
+            opts,
+            cam_prep,
+            scene_tlas,
+            row_start,
+            row_end,
+            frame_view,
+        ),
+        .ray_trace => |opts| renderRowRangeRayTrace(
+            cam_inp.render_format,
+            opts,
+            cam_prep,
+            scene_tlas,
+            ambient_ri,
+            row_start,
+            row_end,
+            frame_view,
+        ),
+    }
+}
+
+// --------------------------------------------------------------------------------------
+// Ray-Cast Kernel (Direct & PSF Tile Resolve)
+// --------------------------------------------------------------------------------------
+
+inline fn makeObservedRay(
+    cam_prep: *const CameraPrepared,
+    obs_x_px: F,
+    obs_y_px: F,
+) ?ray_mod.Ray {
+    const cam_ray = cam_prep.rayFromObservedRasterPoint(obs_x_px, obs_y_px) catch
+        return null;
+    return .{
+        .origin = cam_ray.origin,
+        .direction = cam_ray.dir,
+    };
+}
+
+inline fn castPrimaryChannels(
+    primary_ray: ray_mod.Ray,
+    scene_tlas: *const accel.Tlas,
+    render_format: luca.RenderFormat,
+    bg_val: F,
+    out_ch: []F,
+) void {
+    var hit = types.HitRecord{};
+    if (intersect.intersectTlas(primary_ray, scene_tlas, render_format, &hit)) {
+        for (0..out_ch.len) |cc| {
+            out_ch[cc] = hit.channels[cc];
+        }
+    } else {
+        for (0..out_ch.len) |cc| {
+            out_ch[cc] = bg_val;
+        }
+    }
+}
+
+fn renderRowRangeRayCast(
+    render_format: luca.RenderFormat,
+    opts: types.RayCastOpts,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    row_start: usize,
+    row_end: usize,
+    frame_view: *lm.NDArray(F),
+) void {
+    const width: usize = @intCast(cam_prep.pixels_num[0]);
+    const num_ch: usize = @intCast(render_format.channels());
+    const sub_n: usize = @intCast(opts.sub_sample);
+    const inv_sub: F = 1.0 / @as(F, @floatFromInt(sub_n));
+    const inv_total: F = inv_sub * inv_sub;
+
+    var acc: [luca.max_channels]F = undefined;
+    var sample_vals: [luca.max_channels]F = undefined;
+
+    for (row_start..row_end) |jj| {
+        const jj_f: F = @floatFromInt(jj);
+        for (0..width) |ii| {
+            const ii_f: F = @floatFromInt(ii);
+            for (0..num_ch) |cc| {
+                acc[cc] = 0.0;
+            }
+
+            for (0..sub_n) |sy| {
+                const obs_y = jj_f + (@as(F, @floatFromInt(sy)) + 0.5) * inv_sub;
+                for (0..sub_n) |sx| {
+                    const obs_x = ii_f + (@as(F, @floatFromInt(sx)) + 0.5) * inv_sub;
+                    if (makeObservedRay(cam_prep, obs_x, obs_y)) |prim_ray| {
+                        castPrimaryChannels(
+                            prim_ray,
+                            scene_tlas,
+                            render_format,
+                            opts.background_value,
+                            sample_vals[0..num_ch],
+                        );
+                        for (0..num_ch) |cc| {
+                            acc[cc] += sample_vals[cc];
+                        }
+                    } else {
+                        for (0..num_ch) |cc| {
+                            acc[cc] += opts.background_value;
+                        }
+                    }
+                }
+            }
+
+            for (0..num_ch) |cc| {
+                const base = frame_view.subBase2(cc, jj);
+                frame_view.slice[base + ii] = acc[cc] * inv_total;
+            }
+        }
+    }
+}
+
+fn renderRayCastPSF(
+    outer_alloc: std.mem.Allocator,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
+    render_format: luca.RenderFormat,
+    opts: types.RayCastOpts,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    frame_view: *lm.NDArray(F),
+) !void {
+    const width: usize = @intCast(cam_prep.pixels_num[0]);
+    const height: usize = @intCast(cam_prep.pixels_num[1]);
+    const tiles_x = (width + psf_tile_px - 1) / psf_tile_px;
+    const tiles_y = (height + psf_tile_px - 1) / psf_tile_px;
+    const total_tiles = tiles_x * tiles_y;
+    const num_ch: usize = @intCast(render_format.channels());
+    const sub_n: usize = @intCast(opts.sub_sample);
+    const halo_px: usize = @intCast(cam_prep.prep_psf.halo_px);
+    const max_scratch_w = (psf_tile_px + 2 * halo_px) * sub_n;
+    const max_scratch_h = (psf_tile_px + 2 * halo_px) * sub_n;
+    const scratch_plane = max_scratch_w * max_scratch_h;
+    const workers: usize = if (chunk_exec) |exec|
+        @max(exec.workers_num, 1)
+    else
+        1;
+
+    const worker_scratch = try outer_alloc.alloc(F, workers * num_ch * scratch_plane);
+    defer outer_alloc.free(worker_scratch);
+    const worker_tmp = try outer_alloc.alloc(F, workers * scratch_plane);
+    defer outer_alloc.free(worker_tmp);
+
+    const TileCtx = struct {
+        render_format: luca.RenderFormat,
+        opts: types.RayCastOpts,
+        cam_prep: *const CameraPrepared,
+        scene_tlas: *const accel.Tlas,
+        frame_view: *lm.NDArray(F),
+        width: usize,
+        height: usize,
+        tiles_x: usize,
+        num_ch: usize,
+        scratch_plane: usize,
+        worker_scratch: []F,
+        worker_tmp: []F,
+    };
+    const TileAdapter = struct {
+        fn run(
+            ctx_ptr: *anyopaque,
+            worker_idx: usize,
+            tile_start: usize,
+            tile_end: usize,
+        ) void {
+            const ctx: *const TileCtx = @ptrCast(@alignCast(ctx_ptr));
+            const w_s_base = worker_idx * ctx.num_ch * ctx.scratch_plane;
+            const scratch = ctx.worker_scratch[w_s_base .. w_s_base + ctx.num_ch * ctx.scratch_plane];
+            const w_t_base = worker_idx * ctx.scratch_plane;
+            const tmp = ctx.worker_tmp[w_t_base .. w_t_base + ctx.scratch_plane];
+
+            for (tile_start..tile_end) |tt| {
+                const tx = tt % ctx.tiles_x;
+                const ty = tt / ctx.tiles_x;
+                renderOnePSFTile(
+                    ctx.render_format,
+                    ctx.opts,
+                    ctx.cam_prep,
+                    ctx.scene_tlas,
+                    ctx.width,
+                    ctx.height,
+                    tx,
+                    ty,
+                    scratch,
+                    tmp,
+                    ctx.frame_view,
+                );
+            }
+        }
+    };
+
+    var ctx = TileCtx{
+        .render_format = render_format,
+        .opts = opts,
+        .cam_prep = cam_prep,
+        .scene_tlas = scene_tlas,
+        .frame_view = frame_view,
+        .width = width,
+        .height = height,
+        .tiles_x = tiles_x,
+        .num_ch = num_ch,
+        .scratch_plane = scratch_plane,
+        .worker_scratch = worker_scratch,
+        .worker_tmp = worker_tmp,
+    };
+
+    if (chunk_exec != null and workers > 1 and total_tiles > 1) {
+        luca.parachunkexec.runDynRange(
+            chunk_exec.?,
+            @ptrCast(&ctx),
+            TileAdapter.run,
+            total_tiles,
+            1,
+        );
+    } else {
+        TileAdapter.run(@ptrCast(&ctx), 0, 0, total_tiles);
+    }
+}
+
+fn renderOnePSFTile(
+    render_format: luca.RenderFormat,
+    opts: types.RayCastOpts,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    width: usize,
+    height: usize,
+    tx: usize,
+    ty: usize,
+    scratch: []F,
+    tmp: []F,
+    frame_view: *lm.NDArray(F),
+) void {
+    const num_ch: usize = @intCast(render_format.channels());
+    const sub_n: usize = @intCast(opts.sub_sample);
+    const inv_sub: F = 1.0 / @as(F, @floatFromInt(sub_n));
+    const inv_total: F = inv_sub * inv_sub;
+    const psf = cam_prep.prep_psf;
+    const halo_px: isize = @intCast(psf.halo_px);
+
+    const core_x0: usize = tx * psf_tile_px;
+    const core_y0: usize = ty * psf_tile_px;
+    const core_x1: usize = @min(core_x0 + psf_tile_px, width);
+    const core_y1: usize = @min(core_y0 + psf_tile_px, height);
+    const core_w = core_x1 - core_x0;
+    const core_h = core_y1 - core_y0;
+
+    const scr_x0: isize = @as(isize, @intCast(core_x0)) - halo_px;
+    const scr_y0: isize = @as(isize, @intCast(core_y0)) - halo_px;
+    const scr_w_px: usize = core_w + 2 * @as(usize, @intCast(psf.halo_px));
+    const scr_h_px: usize = core_h + 2 * @as(usize, @intCast(psf.halo_px));
+    const scr_w_sub = scr_w_px * sub_n;
+    const scr_h_sub = scr_h_px * sub_n;
+    const plane_len = scr_w_sub * scr_h_sub;
+    const core_off_sub = @as(usize, @intCast(psf.halo_px)) * sub_n;
+
+    var sample_vals: [luca.max_channels]F = undefined;
+    for (0..scr_h_sub) |sy| {
+        const obs_y = @as(F, @floatFromInt(scr_y0)) +
+            (@as(F, @floatFromInt(sy)) + 0.5) * inv_sub;
+        for (0..scr_w_sub) |sx| {
+            const obs_x = @as(F, @floatFromInt(scr_x0)) +
+                (@as(F, @floatFromInt(sx)) + 0.5) * inv_sub;
+            if (makeObservedRay(cam_prep, obs_x, obs_y)) |prim_ray| {
+                castPrimaryChannels(
+                    prim_ray,
+                    scene_tlas,
+                    render_format,
+                    opts.background_value,
+                    sample_vals[0..num_ch],
+                );
+            } else {
+                for (0..num_ch) |cc| {
+                    sample_vals[cc] = opts.background_value;
+                }
+            }
+            const flat = sy * scr_w_sub + sx;
+            for (0..num_ch) |cc| {
+                scratch[cc * plane_len + flat] = sample_vals[cc];
+            }
+        }
+    }
+
+    const core_w_sub = core_w * sub_n;
+    const core_h_sub = core_h * sub_n;
+    const rad_x = psf.radius_x_subpx;
+    const rad_y = psf.radius_y_subpx;
+
+    for (0..num_ch) |cc| {
+        const src = scratch[cc * plane_len .. (cc + 1) * plane_len];
+        switch (psf.mode) {
+            .separable => {
+                // Horizontal pass into tmp for rows [core_off - rad_y .. core_off + core_h_sub + rad_y)
+                const y_lo = core_off_sub -| rad_y;
+                const y_hi = @min(scr_h_sub, core_off_sub + core_h_sub + rad_y);
+                for (y_lo..y_hi) |sy| {
+                    const row_base = sy * scr_w_sub;
+                    for (0..core_w_sub) |cx| {
+                        const sx_center: isize = @intCast(core_off_sub + cx);
+                        var sum: F = 0.0;
+                        for (0..psf.weights_x.len) |kk| {
+                            const off = @as(isize, @intCast(kk)) - @as(isize, @intCast(rad_x));
+                            const sx = sx_center + off;
+                            const val: F = if (sx < 0 or sx >= @as(isize, @intCast(scr_w_sub)))
+                                opts.background_value
+                            else
+                                src[row_base + @as(usize, @intCast(sx))];
+                            sum += psf.weights_x[kk] * val;
+                        }
+                        tmp[sy * core_w_sub + cx] = sum;
+                    }
+                }
+
+                // Vertical pass + box average into output pixels
+                for (0..core_h) |py| {
+                    const out_base = frame_view.subBase2(cc, core_y0 + py);
+                    for (0..core_w) |px| {
+                        var px_sum: F = 0.0;
+                        for (0..sub_n) |ssy| {
+                            const sy_center: isize = @intCast(core_off_sub + py * sub_n + ssy);
+                            for (0..sub_n) |ssx| {
+                                const cx = px * sub_n + ssx;
+                                var vsum: F = 0.0;
+                                for (0..psf.weights_y.len) |kk| {
+                                    const off = @as(isize, @intCast(kk)) -
+                                        @as(isize, @intCast(rad_y));
+                                    const sy = sy_center + off;
+                                    const val: F = if (sy < 0 or
+                                        sy >= @as(isize, @intCast(scr_h_sub)))
+                                        opts.background_value
+                                    else
+                                        tmp[@as(usize, @intCast(sy)) * core_w_sub + cx];
+                                    vsum += psf.weights_y[kk] * val;
+                                }
+                                px_sum += vsum;
+                            }
+                        }
+                        frame_view.slice[out_base + core_x0 + px] = px_sum * inv_total;
+                    }
+                }
+            },
+            .nonseparable => {
+                const kw = 2 * rad_x + 1;
+                const kh = 2 * rad_y + 1;
+                for (0..core_h) |py| {
+                    const out_base = frame_view.subBase2(cc, core_y0 + py);
+                    for (0..core_w) |px| {
+                        var px_sum: F = 0.0;
+                        for (0..sub_n) |ssy| {
+                            const sy_center: isize = @intCast(core_off_sub + py * sub_n + ssy);
+                            for (0..sub_n) |ssx| {
+                                const sx_center: isize = @intCast(
+                                    core_off_sub + px * sub_n + ssx,
+                                );
+                                var vsum: F = 0.0;
+                                for (0..kh) |ky| {
+                                    const sy = sy_center + @as(isize, @intCast(ky)) -
+                                        @as(isize, @intCast(rad_y));
+                                    for (0..kw) |kx| {
+                                        const sx = sx_center + @as(isize, @intCast(kx)) -
+                                            @as(isize, @intCast(rad_x));
+                                        const val: F = if (sx < 0 or sy < 0 or
+                                            sx >= @as(isize, @intCast(scr_w_sub)) or
+                                            sy >= @as(isize, @intCast(scr_h_sub)))
+                                            opts.background_value
+                                        else
+                                            src[
+                                                @as(usize, @intCast(sy)) * scr_w_sub +
+                                                    @as(usize, @intCast(sx))
+                                            ];
+                                        vsum += psf.weights_2d[ky * kw + kx] * val;
+                                    }
+                                }
+                                px_sum += vsum;
+                            }
+                        }
+                        frame_view.slice[out_base + core_x0 + px] = px_sum * inv_total;
+                    }
+                }
+            },
+            .identity_fast => unreachable,
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------
+// Ray-Trace Kernel (Sobol + PSF Ray Jitter + Distortion + Thin-Lens DOF)
+// --------------------------------------------------------------------------------------
+
+inline fn samplePSFOffsetPx(
+    psf: luca.PointSpreadFunc,
+    u_pair: [2]F,
+) [2]F {
+    switch (psf) {
+        .pixel_box => |box| {
+            const r = box.supp_rad_px;
+            return .{
+                (u_pair[0] - 0.5) * (2.0 * r),
+                (u_pair[1] - 0.5) * (2.0 * r),
+            };
+        },
+        .gaussian => |gauss| {
+            const sigma = gauss.sigma_px;
+            if (sigma <= 0.0) {
+                return .{ 0.0, 0.0 };
+            }
+            const ratio = gauss.supp_rad_px / sigma;
+            const max_cdf = 1.0 - @exp(-0.5 * ratio * ratio);
+            const u_rad = std.math.clamp(
+                u_pair[0] * max_cdf,
+                @as(F, 0.0),
+                @as(F, 1.0 - 1.0e-12),
+            );
+            const rad = sigma * @sqrt(-2.0 * @log(1.0 - u_rad));
+            const theta = 2.0 * std.math.pi * u_pair[1];
+            return .{ rad * @cos(theta), rad * @sin(theta) };
+        },
+        .anisotropic_gaussian => |gauss| {
+            const sx = gauss.sigma_x_px;
+            const sy = gauss.sigma_y_px;
+            if (sx <= 0.0 and sy <= 0.0) {
+                return .{ 0.0, 0.0 };
+            }
+            const max_s = @max(sx, sy);
+            const ratio = gauss.supp_rad_px / max_s;
+            const max_cdf = 1.0 - @exp(-0.5 * ratio * ratio);
+            const u_rad = std.math.clamp(
+                u_pair[0] * max_cdf,
+                @as(F, 0.0),
+                @as(F, 1.0 - 1.0e-12),
+            );
+            const rad = @sqrt(-2.0 * @log(1.0 - u_rad));
+            const theta = 2.0 * std.math.pi * u_pair[1];
+            const lx = sx * rad * @cos(theta);
+            const ly = sy * rad * @sin(theta);
+            const ct = @cos(gauss.theta_rad);
+            const st = @sin(gauss.theta_rad);
+            return .{
+                lx * ct - ly * st,
+                lx * st + ly * ct,
+            };
         },
     }
 }
 
-fn renderRowRangeMode(
-    comptime ray_mode: types.RayMode,
-    comptime sample_mode: types.SampleMode,
-    camera: *const types.CameraDescriptor,
-    scene_tlas: anytype,
-    scene_ri: F,
-    config: *const types.RenderConfig,
+inline fn applyThinLens(
+    base_ray: ray_mod.Ray,
+    cam_prep: *const CameraPrepared,
+    lens: types.ThinLensOpts,
+    sampler: luca.SobolSampler,
+) ray_mod.Ray {
+    if (lens.aperture_radius <= 0.0) {
+        return base_ray;
+    }
+    const rot = cam_prep.rot_world.matrix;
+    const cam_right = lm.initVec3(F, rot.get(0, 0), rot.get(1, 0), rot.get(2, 0));
+    const cam_up = lm.initVec3(F, rot.get(0, 1), rot.get(1, 1), rot.get(2, 1));
+    const cam_fwd = lm.initVec3(F, -rot.get(0, 2), -rot.get(1, 2), -rot.get(2, 2));
+
+    const cos_axis = @max(ray_mod.vec3Dot(base_ray.direction, cam_fwd), @as(F, 1.0e-9));
+    const focus_pt = ray_mod.rayAtT(lens.focus_dist / cos_axis, base_ray);
+
+    const lens_uv = sampler.lensSample();
+    const disk = ray_mod.concentricDiskSample(
+        2.0 * lens_uv[0] - 1.0,
+        2.0 * lens_uv[1] - 1.0,
+    );
+    const offset = cam_right.mulScal(disk[0] * lens.aperture_radius).add(
+        cam_up.mulScal(disk[1] * lens.aperture_radius),
+    );
+    const new_origin = base_ray.origin.add(offset);
+    return .{
+        .origin = new_origin,
+        .direction = ray_mod.vec3StableNormalized(focus_pt.sub(new_origin)),
+    };
+}
+
+fn renderRowRangeRayTrace(
+    render_format: luca.RenderFormat,
+    opts: types.RayTraceOpts,
+    cam_prep: *const CameraPrepared,
+    scene_tlas: *const accel.Tlas,
+    ambient_ri: F,
     row_start: usize,
     row_end: usize,
-    out_image: []F,
+    frame_view: *lm.NDArray(F),
 ) void {
-    const width = config.image_width;
-    const is_thin_lens = camera.isThinLens();
-    var ray_stack: materials.RayStack = undefined;
-
-    if (comptime sample_mode == .rect) {
-        const sub_n: usize = @max(@as(usize, config.subpx_n), 1);
-        const inv_sub: F = 1.0 / @as(F, @floatFromInt(sub_n));
-        const inv_total: F = inv_sub * inv_sub;
-
-        for (row_start..row_end) |jj| {
-            const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
-            const row_origin = camera.pixel_00_center.add(
-                camera.pixel_spacing_y.mulScal(row_y),
-            );
-            for (0..width) |ii| {
-                const col_x: F = @as(F, @floatFromInt(ii)) - 0.5;
-                const px_origin = row_origin.add(
-                    camera.pixel_spacing_x.mulScal(col_x),
-                );
-                var pixel_color = Vec3F.initZeros();
-                const px_scramble = if (comptime ray_mode == .ray_trace)
-                    sobol.pixelScramble(@intCast(ii), @intCast(jj))
-                else
-                    0;
-                var sample_idx: u32 = 0;
-
-                for (0..sub_n) |sy| {
-                    const fy: F = (@as(F, @floatFromInt(sy)) + 0.5) * inv_sub;
-                    const row_pt = px_origin.add(camera.pixel_spacing_y.mulScal(fy));
-                    for (0..sub_n) |sx| {
-                        const fx: F = (@as(F, @floatFromInt(sx)) + 0.5) * inv_sub;
-                        const pixel_sample = row_pt.add(
-                            camera.pixel_spacing_x.mulScal(fx),
-                        );
-                        const primary_ray = ray_mod.primaryRayPinhole(
-                            camera.center,
-                            pixel_sample,
-                        );
-                        const sample_color = if (comptime ray_mode == .ray_cast)
-                            castPrimaryRay(primary_ray, scene_tlas, config)
-                        else blk: {
-                            const sampler = sobol.SobolSampler{
-                                .index = sample_idx,
-                                .scramble = px_scramble,
-                            };
-                            sample_idx += 1;
-                            break :blk traceRayStack(
-                                primary_ray,
-                                scene_tlas,
-                                scene_ri,
-                                config,
-                                sampler,
-                                &ray_stack,
-                            );
-                        };
-                        pixel_color = pixel_color.add(sample_color);
-                    }
-                }
-
-                writePixelColor(
-                    pixel_color.mulScal(inv_total),
-                    jj * width + ii,
-                    config.grayscale,
-                    out_image,
-                );
-            }
-        }
-        return;
-    }
-
-    const samples = config.samples;
-    const min_samples = std.math.clamp(config.min_samples, 1, samples);
-    const use_adaptive = (config.adaptive_error_threshold > 0.0) and
+    const width: usize = @intCast(cam_prep.pixels_num[0]);
+    const is_rgb = render_format == .rgb;
+    const samples = opts.samples;
+    const min_samples = std.math.clamp(opts.min_samples, 1, samples);
+    const use_adaptive = (opts.adaptive_error_threshold > 0.0) and
         (min_samples < samples);
 
+    var ray_stack: materials.RayStack = undefined;
+
     for (row_start..row_end) |jj| {
-        const row_y: F = @as(F, @floatFromInt(jj)) - 0.5;
-        const row_origin = camera.pixel_00_center.add(
-            camera.pixel_spacing_y.mulScal(row_y),
-        );
+        const jj_center: F = @as(F, @floatFromInt(jj)) + 0.5;
         for (0..width) |ii| {
-            const col_x: F = @as(F, @floatFromInt(ii)) - 0.5;
-            const px_origin = row_origin.add(
-                camera.pixel_spacing_x.mulScal(col_x),
-            );
+            const ii_center: F = @as(F, @floatFromInt(ii)) + 0.5;
             var pixel_color = Vec3F.initZeros();
-            const px_scramble = sobol.pixelScramble(@intCast(ii), @intCast(jj));
+            const px_scramble = luca.sobol.pixelScramble(@intCast(ii), @intCast(jj));
             var samples_taken: usize = 0;
             var lum_mean: F = 0.0;
             var lum_m2: F = 0.0;
 
             for (0..samples) |kk| {
-                const sampler = sobol.SobolSampler{
+                const sampler = luca.SobolSampler{
                     .index = @intCast(kk),
                     .scramble = px_scramble,
                 };
-                const jitter = sampler.pixelJitter();
-                const pixel_sample = px_origin
-                    .add(camera.pixel_spacing_x.mulScal(jitter[0]))
-                    .add(camera.pixel_spacing_y.mulScal(jitter[1]));
+                const jitter = samplePSFOffsetPx(cam_prep.psf, sampler.pixelJitter());
+                const obs_x = ii_center + jitter[0];
+                const obs_y = jj_center + jitter[1];
 
-                const primary_ray = if (is_thin_lens)
-                    ray_mod.primaryRayThinLens(
-                        camera.center,
-                        pixel_sample,
-                        camera.defocus_disc_x,
-                        camera.defocus_disc_y,
-                        sampler,
-                    )
-                else
-                    ray_mod.primaryRayPinhole(camera.center, pixel_sample);
-
-                const sample_color = if (comptime ray_mode == .ray_cast)
-                    castPrimaryRay(primary_ray, scene_tlas, config)
-                else
-                    traceRayStack(
+                const sample_color = if (makeObservedRay(cam_prep, obs_x, obs_y)) |base_ray| blk: {
+                    const primary_ray = if (opts.thin_lens) |lens|
+                        applyThinLens(base_ray, cam_prep, lens, sampler)
+                    else
+                        base_ray;
+                    break :blk traceRayStack(
                         primary_ray,
                         scene_tlas,
-                        scene_ri,
-                        config,
+                        ambient_ri,
+                        render_format,
+                        opts,
                         sampler,
                         &ray_stack,
                     );
+                } else opts.background_color;
+
                 pixel_color = pixel_color.add(sample_color);
                 samples_taken += 1;
 
@@ -553,7 +1086,7 @@ fn renderRowRangeMode(
                         const denom_f: F = @floatFromInt(samples_taken - 1);
                         const variance = lum_m2 / denom_f;
                         const std_err = @sqrt(variance / count_f);
-                        if (std_err <= config.adaptive_error_threshold) {
+                        if (std_err <= opts.adaptive_error_threshold) {
                             break;
                         }
                     }
@@ -562,22 +1095,28 @@ fn renderRowRangeMode(
 
             const safe_samples: usize = @max(samples_taken, 1);
             const inv_samples: F = 1.0 / @as(F, @floatFromInt(safe_samples));
-            writePixelColor(
-                pixel_color.mulScal(inv_samples),
-                jj * width + ii,
-                config.grayscale,
-                out_image,
-            );
+            const final_col = pixel_color.mulScal(inv_samples);
+
+            if (is_rgb) {
+                inline for (0..3) |cc| {
+                    const base = frame_view.subBase2(cc, jj);
+                    frame_view.slice[base + ii] = final_col.vec[cc];
+                }
+            } else {
+                const base = frame_view.subBase2(0, jj);
+                frame_view.slice[base + ii] = final_col.vec[0];
+            }
         }
     }
 }
 
 fn traceRayStack(
     primary_ray: ray_mod.Ray,
-    scene_tlas: anytype,
-    scene_ri: F,
-    config: *const types.RenderConfig,
-    sampler: sobol.SobolSampler,
+    scene_tlas: *const accel.Tlas,
+    ambient_ri: F,
+    render_format: luca.RenderFormat,
+    opts: types.RayTraceOpts,
+    sampler: luca.SobolSampler,
     stack: *materials.RayStack,
 ) Vec3F {
     var hit: types.HitRecord = undefined;
@@ -585,12 +1124,11 @@ fn traceRayStack(
     var hit_anything = intersect.intersectTlas(
         primary_ray,
         scene_tlas,
-        config.shading,
-        config.texture_sampler,
+        render_format,
         &hit,
     );
     if (!hit_anything) {
-        return config.background_color;
+        return opts.background_color;
     }
     if (hit.material == .unlit) {
         return hit.face_color;
@@ -610,8 +1148,7 @@ fn traceRayStack(
             hit_anything = intersect.intersectTlas(
                 current_state.ray,
                 scene_tlas,
-                config.shading,
-                config.texture_sampler,
+                render_format,
                 &hit,
             );
         }
@@ -627,13 +1164,20 @@ fn traceRayStack(
                 absorption.vec[2] > 0.0)
             {
                 const dist: F = if (hit_anything) hit.t else 1.0e30;
-                materials.applyAbsorption(&current_state.accumulated_color, absorption, dist);
+                materials.applyAbsorption(
+                    &current_state.accumulated_color,
+                    absorption,
+                    dist,
+                );
             }
         }
 
         if (!hit_anything) {
             total_color = total_color.add(
-                ray_mod.vec3Hadamard(current_state.accumulated_color, config.background_color),
+                ray_mod.vec3Hadamard(
+                    current_state.accumulated_color,
+                    opts.background_color,
+                ),
             );
             if (stack.len == 0) {
                 return total_color;
@@ -656,9 +1200,11 @@ fn traceRayStack(
             buildconfig.tol.ray_offset_mag * abs_max_pt;
 
         // Schmidt nested dielectrics false-hit check (SOLID refractive only).
-        if (hit.material == .refractive and hit.object_type == .solid and
+        if (hit.material == .refractive and
+            hit.material.refractive.object_type == .solid and
             current_state.interior_count > 0)
         {
+            const refr_opts = hit.material.refractive;
             const top_idx = materials.interiorHighestPriorityIdx(
                 &current_state.interior_list,
                 current_state.interior_count,
@@ -668,13 +1214,13 @@ fn traceRayStack(
             else
                 std.math.minInt(i32);
 
-            if (hit.hit_blas_priority < top_priority) {
+            if (refr_opts.priority < top_priority) {
                 _ = materials.interiorToggle(
                     &current_state.interior_list,
                     &current_state.interior_count,
                     hit.hit_blas_idx,
-                    hit.hit_blas_priority,
-                    hit.refractive_index,
+                    refr_opts.priority,
+                    refr_opts.refractive_index,
                     hit.face_color,
                 );
                 const pt_norm = ray_mod.vec3Norm(hit.point_intersection);
@@ -688,8 +1234,8 @@ fn traceRayStack(
             }
         }
 
-        if (current_state.depth >= config.max_depth) {
-            const fallback = hit.emission.add(config.background_color);
+        if (current_state.depth >= opts.max_depth) {
+            const fallback = hit.emission.add(opts.background_color);
             total_color = total_color.add(
                 ray_mod.vec3Hadamard(current_state.accumulated_color, fallback),
             );
@@ -701,7 +1247,7 @@ fn traceRayStack(
         }
 
         const albedo = hit.face_color;
-        if (current_state.depth > config.max_depth / 2) {
+        if (current_state.depth > opts.max_depth / 2) {
             const max_coeff: F = if (hit.material == .refractive)
                 1.0
             else
@@ -743,13 +1289,13 @@ fn traceRayStack(
                 );
                 continue;
             },
-            .refractive => switch (hit.object_type) {
+            .refractive => |refr_opts| switch (refr_opts.object_type) {
                 .solid => materials.shadeRefractive(
                     .solid,
                     &current_state,
                     &hit,
-                    scene_ri,
-                    config.min_refractive_depth,
+                    ambient_ri,
+                    opts.min_refractive_depth,
                     adaptive_offset,
                     stack,
                     &total_color,
@@ -758,8 +1304,8 @@ fn traceRayStack(
                     .shell,
                     &current_state,
                     &hit,
-                    scene_ri,
-                    config.min_refractive_depth,
+                    ambient_ri,
+                    opts.min_refractive_depth,
                     adaptive_offset,
                     stack,
                     &total_color,

@@ -8,7 +8,6 @@
 const std = @import("std");
 const feebee = @import("feebee");
 const F = feebee.F;
-const Vec3F = feebee.Vec3F;
 const Timestamp = std.Io.Clock.Timestamp;
 
 const plate_width: F = 16.0;
@@ -27,10 +26,12 @@ const all_elem_specs = [_]ElemSpec{
     .{ .name = "quad9", .elem_type = .quad9 },
 };
 
+const BenchRayMode = enum { ray_trace, ray_cast };
+
 const BenchArgs = struct {
     suffix: []const u8 = "geom_1e5",
-    width: usize = 512,
-    height: usize = 320,
+    width: u32 = 512,
+    height: u32 = 320,
     samples: usize = 4,
     repeats: usize = 20,
     warmups: usize = 1,
@@ -39,9 +40,8 @@ const BenchArgs = struct {
     crossover: bool = false,
     elem_filter: ?[]const u8 = null,
     save_dir: ?[]const u8 = null,
-    ray_mode: feebee.RayMode = .ray_trace,
-    sample_mode: feebee.SampleMode = .sobol,
-    subpx_n: u8 = 1,
+    ray_mode: BenchRayMode = .ray_trace,
+    subpx_n: u32 = 1,
     bvh_backend: []const u8 = "auto",
     aabb_strat: feebee.HighOrdAabbStrat = .expand,
     bezier_subdivs: u8 = 1,
@@ -61,7 +61,7 @@ fn resolveBenchMeshBvh(
         return .tinybvh;
     }
     if (std.mem.eql(u8, bench_args.bvh_backend, "tinycurve")) {
-        if (bench_args.aabb_strat == .bezier and feebee.isCurvedMesh(elem_type)) {
+        if (bench_args.aabb_strat == .bezier and elem_type.isCurved()) {
             return .{ .tinycurve_bezier = .{ .subdivs = bench_args.bezier_subdivs } };
         }
         return .tinycurve;
@@ -98,10 +98,10 @@ fn parseBenchArgs(
             out.suffix = iter.next() orelse return error.MissingArgValue;
         } else if (std.mem.eql(u8, arg, "--width")) {
             const val = iter.next() orelse return error.MissingArgValue;
-            out.width = try std.fmt.parseInt(usize, val, 10);
+            out.width = try std.fmt.parseInt(u32, val, 10);
         } else if (std.mem.eql(u8, arg, "--height")) {
             const val = iter.next() orelse return error.MissingArgValue;
-            out.height = try std.fmt.parseInt(usize, val, 10);
+            out.height = try std.fmt.parseInt(u32, val, 10);
         } else if (std.mem.eql(u8, arg, "--spp")) {
             const val = iter.next() orelse return error.MissingArgValue;
             out.samples = try std.fmt.parseInt(usize, val, 10);
@@ -154,53 +154,65 @@ fn parseBenchArgs(
             } else {
                 return error.InvalidRayMode;
             }
-        } else if (std.mem.eql(u8, arg, "--sample-mode")) {
-            const val = iter.next() orelse return error.MissingArgValue;
-            if (std.mem.eql(u8, val, "sobol")) {
-                out.sample_mode = .sobol;
-            } else if (std.mem.eql(u8, val, "rect")) {
-                out.sample_mode = .rect;
-            } else {
-                return error.InvalidSampleMode;
-            }
         } else if (std.mem.eql(u8, arg, "--subpx")) {
             const val = iter.next() orelse return error.MissingArgValue;
-            out.subpx_n = try std.fmt.parseInt(u8, val, 10);
+            out.subpx_n = try std.fmt.parseInt(u32, val, 10);
         }
     }
     return out;
 }
 
-fn buildPlateCamera(width: usize, height: usize) feebee.CameraDescriptor {
-    // Place pinhole camera facing the 16 x 10 plate at z = 0 so the plate fills the FOV.
-    const cam_center = feebee.lagomath.initVec3(F, plate_width * 0.5, plate_height * 0.5, 20.0);
-    const px_dx = plate_width / @as(F, @floatFromInt(width));
-    const px_dy = plate_height / @as(F, @floatFromInt(height));
-    const pixel_00 = feebee.lagomath.initVec3(
-        F,
-        0.5 * px_dx,
-        plate_height - 0.5 * px_dy,
-        0.0,
-    );
+fn buildPlateCamera(bench_args: BenchArgs) !feebee.CameraInput {
+    const mode: feebee.CameraMode = switch (bench_args.ray_mode) {
+        .ray_cast => .{ .ray_cast = .{ .sub_sample = bench_args.subpx_n } },
+        .ray_trace => .{
+            .ray_trace = .{
+                .samples = bench_args.samples,
+                .min_samples = bench_args.samples,
+                .max_depth = 1,
+            },
+        },
+    };
+    const px_dx = plate_width / @as(F, @floatFromInt(bench_args.width));
+    const px_dy = plate_height / @as(F, @floatFromInt(bench_args.height));
     return .{
-        .center = cam_center,
-        .pixel_00_center = pixel_00,
-        .pixel_spacing_x = feebee.lagomath.initVec3(F, px_dx, 0.0, 0.0),
-        .pixel_spacing_y = feebee.lagomath.initVec3(F, 0.0, -px_dy, 0.0),
-        .defocus_disc_x = Vec3F.initZeros(),
-        .defocus_disc_y = Vec3F.initZeros(),
+        .pixels_num = .{ bench_args.width, bench_args.height },
+        .pixels_size = .{ px_dx, px_dy },
+        .pos_world = feebee.lagomath.initVec3(F, plate_width * 0.5, plate_height * 0.5, 20.0),
+        .rot_world = feebee.Rotation.init(0.0, 0.0, 0.0),
+        .roi_cent_world = feebee.lagomath.initVec3(
+            F,
+            plate_width * 0.5,
+            plate_height * 0.5,
+            0.0,
+        ),
+        .focal_length = 20.0,
+        .render_format = .mono,
+        .mode = mode,
     };
 }
 
-fn buildSphereCamera(width: usize, height: usize) !feebee.CameraDescriptor {
-    return feebee.CameraDescriptor.fromView(
-        width,
-        height,
+fn buildSphereCamera(bench_args: BenchArgs) !feebee.CameraInput {
+    const mode: feebee.CameraMode = switch (bench_args.ray_mode) {
+        .ray_cast => .{ .ray_cast = .{ .sub_sample = bench_args.subpx_n } },
+        .ray_trace => .{
+            .ray_trace = .{
+                .samples = bench_args.samples,
+                .min_samples = bench_args.samples,
+                .max_depth = 1,
+            },
+        },
+    };
+    return feebee.benchio.cameraFromView(
+        bench_args.width,
+        bench_args.height,
         feebee.lagomath.initVec3(F, 0.0, 0.0, 0.0),
         feebee.lagomath.initVec3(F, 0.0, 0.0, 5.0),
         30.0,
         0.0,
         0.0,
+        .mono,
+        mode,
     );
 }
 
@@ -237,12 +249,8 @@ fn runGeomCase(
     const nodes_per_elem = spec.elem_type.getNodesNum();
     std.debug.assert(sim.connect.getNodesPerElem() == nodes_per_elem);
 
-    const flat_coords = try outer_alloc.alloc(F, elem_count * nodes_per_elem * 3);
-    defer outer_alloc.free(flat_coords);
-    const flat_normals = try outer_alloc.alloc(F, elem_count * nodes_per_elem * 3);
-    defer outer_alloc.free(flat_normals);
-    const flat_colors = try outer_alloc.alloc(F, elem_count * 3);
-    defer outer_alloc.free(flat_colors);
+    var elem_field = try feebee.Field.initAlloc(outer_alloc, 1, elem_count, 1);
+    defer elem_field.deinit(outer_alloc);
 
     const is_sphere = std.mem.startsWith(u8, bench_args.suffix, "sphere");
     for (0..elem_count) |ee| {
@@ -250,121 +258,55 @@ fn runGeomCase(
         var cx: F = 0.0;
         var cy: F = 0.0;
         for (0..nodes_per_elem) |nn| {
-            const node_id = elem_nodes[nn];
-            const dst = (ee * nodes_per_elem + nn) * 3;
-            const px = sim.coords.x(node_id);
-            const py = sim.coords.y(node_id);
-            const pz = sim.coords.z(node_id);
-            flat_coords[dst + 0] = px;
-            flat_coords[dst + 1] = py;
-            flat_coords[dst + 2] = pz;
-            flat_normals[dst + 0] = 0.0;
-            flat_normals[dst + 1] = 0.0;
-            flat_normals[dst + 2] = 1.0;
-            cx += px;
-            cy += py;
+            cx += sim.coords.x(elem_nodes[nn]);
+            cy += sim.coords.y(elem_nodes[nn]);
         }
         const inv_n: F = 1.0 / @as(F, @floatFromInt(nodes_per_elem));
-        const col_base = ee * 3;
-        if (is_sphere) {
-            flat_colors[col_base + 0] = 0.5;
-            flat_colors[col_base + 1] = 0.5;
-            flat_colors[col_base + 2] = 0.5;
-        } else {
-            flat_colors[col_base + 0] = (cx * inv_n) / plate_width;
-            flat_colors[col_base + 1] = (cy * inv_n) / plate_height;
-            flat_colors[col_base + 2] = 0.5;
-        }
+        const val: F = if (is_sphere)
+            0.5 + 0.5 * @sin(cx * inv_n * 3.0) * @cos(cy * inv_n * 3.0)
+        else
+            0.5 * (cx * inv_n / plate_width + cy * inv_n / plate_height);
+        elem_field.array.set(&[_]usize{ 0, ee, 0 }, val);
     }
 
-    const mesh_bvh = try resolveBenchMeshBvh(bench_args, spec.elem_type);
-    const meshes = [_]feebee.MeshDescriptor{.{
-        .coordinates = flat_coords,
-        .normals = flat_normals,
-        .colors = flat_colors,
-        .element_count = elem_count,
-        .element_type = spec.elem_type,
-        .surface_type = .solid_color,
+    const meshes = [_]feebee.MeshInput{.{
+        .mesh_type = spec.elem_type,
+        .normal_type = .none,
+        .coords = sim.coords,
+        .connect = sim.connect,
+        .shaders = .{
+            .mono_direct = .{ .elem = .{ .field = elem_field } },
+        },
         .material = .unlit,
-        .object_type = .shell,
-        .bvh = mesh_bvh,
+        .bvh = try resolveBenchMeshBvh(bench_args, spec.elem_type),
     }};
-    const cameras = [_]feebee.CameraDescriptor{
-        if (is_sphere)
-            try buildSphereCamera(bench_args.width, bench_args.height)
-        else
-            buildPlateCamera(bench_args.width, bench_args.height),
-    };
-    const scene = feebee.SceneDescriptor{
-        .meshes = &meshes,
-        .cameras = &cameras,
-        .frame_count = 1,
-        .refractive_index = 1.0,
-    };
-    const render_cfg = feebee.RenderConfig{
-        .image_width = bench_args.width,
-        .image_height = bench_args.height,
-        .samples = bench_args.samples,
-        .min_samples = bench_args.samples,
-        .adaptive_error_threshold = 0.0,
-        .max_depth = 1,
-        .shading = .flat,
-        .grayscale = true,
-        .ray_mode = bench_args.ray_mode,
-        .sample_mode = bench_args.sample_mode,
-        .subpx_n = bench_args.subpx_n,
-    };
 
-    const img_size = bench_args.width * bench_args.height;
-    const pixels = try outer_alloc.alloc(F, img_size);
-    defer outer_alloc.free(pixels);
+    var camera = if (is_sphere)
+        try buildSphereCamera(bench_args)
+    else
+        try buildPlateCamera(bench_args);
+    camera.output_files = &.{
+        .{ .format = .bmp, .file_bits = 8, .scaling = .{ .fixed = .{ 0.0, 1.0 } } },
+    };
+    const cameras = [_]feebee.CameraInput{camera};
 
     const workers = feebee.scalingpolicy.availableThreadBudget(.{
         .threads = bench_args.threads,
     });
-    var thread_pool: ?feebee.scalingpolicy.ManagedThreadPool = if (workers > 1)
-        feebee.scalingpolicy.ManagedThreadPool.init(outer_alloc, workers)
-    else
-        null;
-    defer if (thread_pool) |*pool| {
-        pool.deinit();
+    const config = feebee.RenderConfig{
+        .save_strategy = .memory,
+        .parallel = .{ .threads = bench_args.threads },
     };
-    var chunk_exec: ?feebee.parachunkexec.ParaChunkExecutor = if (thread_pool) |*pool|
-        pool.executor()
-    else
-        null;
 
-    const exec_ptr: ?*feebee.parachunkexec.ParaChunkExecutor = if (chunk_exec) |*exec|
-        exec
-    else
-        null;
+    const dims = try feebee.calcAllFramesImageDims(&cameras, &meshes, config);
+    var batch = try feebee.imageops.initImageBatchArray(outer_alloc, dims);
+    defer {
+        outer_alloc.free(batch.slice);
+        batch.deinit(outer_alloc);
+    }
 
     for (0..bench_args.warmups) |_| {
-        var tlas = try feebee.accel.buildAccelerationStructuresWithExecutor(
-            outer_alloc,
-            exec_ptr,
-            &scene,
-            0,
-        );
-        defer tlas.deinit(outer_alloc);
-        if (chunk_exec) |*exec| {
-            feebee.render.renderImage(
-                exec,
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        } else {
-            feebee.render.renderImageSingleThread(
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        }
+        try feebee.renderInto(outer_alloc, io, &cameras, &meshes, config, null, &batch);
     }
 
     const bvh_times = try outer_alloc.alloc(f64, bench_args.repeats);
@@ -375,73 +317,45 @@ fn runGeomCase(
     defer outer_alloc.free(total_times);
 
     var bvh_nodes: usize = 0;
+    var total_rays_u64: u64 = 0;
+    var caps = [_]feebee.FrameBenchCapture{.{}};
     for (0..bench_args.repeats) |rr| {
-        const t_bvh_0 = Timestamp.now(io, .awake);
-        var tlas = try feebee.accel.buildAccelerationStructuresWithExecutor(
+        var e2e = feebee.EndToEndTimes{};
+        try feebee.renderAdvancedInto(
             outer_alloc,
-            exec_ptr,
-            &scene,
-            0,
+            io,
+            &cameras,
+            &meshes,
+            config,
+            null,
+            &batch,
+            .{ .bench_capture = &caps, .end_to_end_capture = &e2e },
         );
-        const t_bvh_1 = Timestamp.now(io, .awake);
-        defer tlas.deinit(outer_alloc);
-        bvh_nodes = tlas.blases[0].nodeCount();
-
-        const t_rend_0 = Timestamp.now(io, .awake);
-        if (chunk_exec) |*exec| {
-            feebee.render.renderImage(
-                exec,
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        } else {
-            feebee.render.renderImageSingleThread(
-                &cameras[0],
-                &tlas,
-                scene.refractive_index,
-                &render_cfg,
-                pixels,
-            );
-        }
-        const t_rend_1 = Timestamp.now(io, .awake);
-        const bvh_sec = durationSeconds(t_bvh_0, t_bvh_1);
-        const rend_sec = durationSeconds(t_rend_0, t_rend_1);
+        const bvh_sec = @as(f64, @floatFromInt(e2e.bvh_build_ns)) * 1.0e-9;
+        const rend_sec = @as(f64, @floatFromInt(e2e.render_ns)) * 1.0e-9;
         bvh_times[rr] = bvh_sec;
         rend_times[rr] = rend_sec;
         total_times[rr] = bvh_sec + rend_sec;
+        bvh_nodes = caps[0].bvh_nodes;
+        total_rays_u64 = caps[0].primary_rays;
     }
 
     var sum_px: f64 = 0.0;
-    for (pixels) |val| {
+    for (batch.slice) |val| {
         sum_px += @as(f64, @floatCast(val));
     }
-    const mean_px = sum_px / @as(f64, @floatFromInt(pixels.len));
+    const mean_px = sum_px / @as(f64, @floatFromInt(batch.slice.len));
 
     if (bench_args.save_dir) |save_dir_path| {
-        try std.Io.Dir.cwd().createDirPath(io, save_dir_path);
-        var out_dir = try std.Io.Dir.cwd().openDir(io, save_dir_path, .{});
-        defer out_dir.close(io);
+        var save_cfg = config;
+        save_cfg.save_strategy = .disk;
         var name_buf: [128]u8 = undefined;
-        const base_name = try std.fmt.bufPrint(
+        save_cfg.output_name_format = try std.fmt.bufPrint(
             &name_buf,
             "{s}_{s}",
             .{ spec.name, bench_args.suffix },
         );
-        try feebee.imageio.saveFeebeeImage(
-            io,
-            out_dir,
-            base_name,
-            pixels,
-            bench_args.height,
-            bench_args.width,
-            1,
-            .bmp_8bit,
-            .bit_8,
-            .mono,
-        );
+        _ = try feebee.render(outer_alloc, io, &cameras, &meshes, save_cfg, save_dir_path);
     }
 
     const med_bvh_s = medianF64(bvh_times);
@@ -452,13 +366,7 @@ fn runGeomCase(
     const med_total = medianF64(total_times);
     const min_total = total_times[0];
     const max_total = total_times[bench_args.repeats - 1];
-    const rays_per_px: usize = if (bench_args.sample_mode == .rect) blk: {
-        const sn: usize = @max(@as(usize, bench_args.subpx_n), 1);
-        break :blk sn * sn;
-    } else bench_args.samples;
-    const total_rays: f64 = @floatFromInt(
-        bench_args.width * bench_args.height * rays_per_px,
-    );
+    const total_rays: f64 = @floatFromInt(total_rays_u64);
     const m_rays_per_sec = (total_rays / med_rend) / 1.0e6;
 
     if (bench_args.json_out) {
@@ -532,10 +440,7 @@ fn runBvhCrossover(
         "BVH Crossover Sweep (tri3, 1T serial vs {d}T parallel, {d} runs)\n",
         .{ workers, repeats },
     );
-    std.debug.print(
-        "  Elems | Serial(ms) | Para(ms) | Speedup\n",
-        .{},
-    );
+    std.debug.print("  Elems | Serial(ms) | Para(ms) | Speedup\n", .{});
     std.debug.print("-----------------------------------------\n", .{});
 
     const serial_times = try outer_alloc.alloc(f64, repeats);
@@ -545,88 +450,86 @@ fn runBvhCrossover(
 
     for (grid_dims) |grid_n| {
         const elem_count = grid_n * grid_n * 2;
-        const coords = try outer_alloc.alloc(F, elem_count * 9);
-        defer outer_alloc.free(coords);
-        const normals = try outer_alloc.alloc(F, elem_count * 9);
-        defer outer_alloc.free(normals);
-        const colors = try outer_alloc.alloc(F, elem_count * 3);
-        defer outer_alloc.free(colors);
+        const node_count = (grid_n + 1) * (grid_n + 1);
+        var coords = try feebee.Coords.initAlloc(outer_alloc, node_count);
+        defer coords.deinit(outer_alloc);
+        var connect = try feebee.Connect.initAlloc(outer_alloc, elem_count, 3);
+        defer connect.deinit(outer_alloc);
 
         const step_x: F = plate_width / @as(F, @floatFromInt(grid_n));
         const step_y: F = plate_height / @as(F, @floatFromInt(grid_n));
+        for (0..grid_n + 1) |jj| {
+            for (0..grid_n + 1) |ii| {
+                const idx = jj * (grid_n + 1) + ii;
+                coords.mat.set(idx, 0, @as(F, @floatFromInt(ii)) * step_x);
+                coords.mat.set(idx, 1, @as(F, @floatFromInt(jj)) * step_y);
+                coords.mat.set(idx, 2, 0.0);
+            }
+        }
         var ee: usize = 0;
         for (0..grid_n) |jj| {
             for (0..grid_n) |ii| {
-                const x0 = @as(F, @floatFromInt(ii)) * step_x;
-                const y0 = @as(F, @floatFromInt(jj)) * step_y;
-                const x1 = x0 + step_x;
-                const y1 = y0 + step_y;
-                const tris = [2][9]F{
-                    .{ x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0 },
-                    .{ x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0 },
-                };
-                for (tris) |tri| {
-                    @memcpy(coords[ee * 9 .. ee * 9 + 9], &tri);
-                    for (0..3) |nn| {
-                        normals[ee * 9 + nn * 3 + 0] = 0.0;
-                        normals[ee * 9 + nn * 3 + 1] = 0.0;
-                        normals[ee * 9 + nn * 3 + 2] = 1.0;
-                    }
-                    colors[ee * 3 + 0] = 0.5;
-                    colors[ee * 3 + 1] = 0.5;
-                    colors[ee * 3 + 2] = 0.5;
-                    ee += 1;
-                }
+                const n00 = jj * (grid_n + 1) + ii;
+                const n10 = n00 + 1;
+                const n01 = (jj + 1) * (grid_n + 1) + ii;
+                const n11 = n01 + 1;
+                connect.table.set(ee, 0, n00);
+                connect.table.set(ee, 1, n10);
+                connect.table.set(ee, 2, n11);
+                ee += 1;
+                connect.table.set(ee, 0, n00);
+                connect.table.set(ee, 1, n11);
+                connect.table.set(ee, 2, n01);
+                ee += 1;
             }
         }
 
-        const meshes = [_]feebee.MeshDescriptor{.{
-            .coordinates = coords,
-            .normals = normals,
-            .colors = colors,
-            .element_count = elem_count,
-            .element_type = .tri3,
-            .surface_type = .solid_color,
+        const static_meshes = [_]feebee.sceneprep.MeshStatic{.{
+            .mesh_type = .tri3,
+            .normal_type = .none,
             .material = .unlit,
-            .object_type = .shell,
+            .bvh = .classic,
+            .coords_orig = coords,
+            .connect = connect,
+            .disp = null,
+            .shaders = .{},
         }};
-        const cameras = [_]feebee.CameraDescriptor{buildPlateCamera(64, 40)};
-        const scene = feebee.SceneDescriptor{
-            .meshes = &meshes,
-            .cameras = &cameras,
-            .frame_count = 1,
-            .refractive_index = 1.0,
-        };
 
-        var warm = try feebee.bvh.buildAccelerationStructuresWithThreshold(
+        var frame_arena = std.heap.ArenaAllocator.init(outer_alloc);
+        defer frame_arena.deinit();
+
+        var warm = try feebee.accel.buildAccelerationStructuresWithThreshold(
             outer_alloc,
+            frame_arena.allocator(),
             &exec,
             1,
-            &scene,
+            &static_meshes,
             0,
-            .{},
         );
         warm.deinit(outer_alloc);
 
         for (0..repeats) |rr| {
+            _ = frame_arena.reset(.retain_capacity);
             const t0 = Timestamp.now(io, .awake);
-            var tlas_s = try feebee.bvh.buildAccelerationStructures(
+            var tlas_s = try feebee.accel.buildAccelerationStructures(
                 outer_alloc,
-                &scene,
+                frame_arena.allocator(),
+                &static_meshes,
                 0,
             );
             const t1 = Timestamp.now(io, .awake);
             tlas_s.deinit(outer_alloc);
             serial_times[rr] = durationSeconds(t0, t1);
 
+            _ = frame_arena.reset(.retain_capacity);
             const t2 = Timestamp.now(io, .awake);
-            var tlas_p = try feebee.bvh.buildAccelerationStructuresWithThreshold(
+            var tlas_p = try feebee.accel.buildAccelerationStructuresWithThreshold(
                 outer_alloc,
+                frame_arena.allocator(),
                 &exec,
                 1,
-                &scene,
+                &static_meshes,
                 0,
-                .{},
             );
             const t3 = Timestamp.now(io, .awake);
             tlas_p.deinit(outer_alloc);
@@ -666,7 +569,7 @@ pub fn main(init: std.process.Init) !void {
             },
         );
         std.debug.print(
-            "Elem   |   Elems |   Nodes |  BVH(ms) |  Rend(s) | Total(s) |   M/s  | mean_px\n",
+            "Elem   |   Elems |   Nodes |  BVH(ms) |  Rend(s) | Total(s) |  MRay/s | Mean\n",
             .{},
         );
         std.debug.print(
@@ -676,8 +579,8 @@ pub fn main(init: std.process.Init) !void {
     }
 
     for (all_elem_specs) |spec| {
-        if (bench_args.elem_filter) |flt| {
-            if (!std.mem.eql(u8, flt, spec.name)) {
+        if (bench_args.elem_filter) |filt| {
+            if (!std.mem.eql(u8, spec.name, filt)) {
                 continue;
             }
         }
