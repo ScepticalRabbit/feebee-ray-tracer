@@ -1,0 +1,129 @@
+{
+  "image_width": 640,
+  "image_height": 360,
+  "frame_count": 1,
+  "samples": 8,
+  "min_samples": 1,
+  "adaptive_error_threshold": 0.0,
+  "shading": 1,
+  "texture_sampler": 0,
+  "max_depth": 15,
+  "min_refractive_depth": 4,
+  "refractive_index": 1.0003,
+  "background_color": [
+    0.7,
+    0.7,
+    0.7
+  ],
+  "grayscale": false,
+  "cameras": [
+    {
+      "center": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "pixel_00_center": [
+        -0.37728789696428927,
+        0.2119661267764943,
+        -1.0
+      ],
+      "pixel_spacing": [
+        0.0011808697870556784,
+        0.0,
+        0.0,
+        -0.0,
+        -0.0011808697870556784,
+        -0.0
+      ],
+      "defocus_disc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "element_count": 24,
+      "nodes_per_element": 3,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_0_coords.bin",
+      "normals_file": "mesh_0_normals.bin",
+      "colors_file": "mesh_0_colors.bin"
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 4,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_1_coords.bin",
+      "normals_file": "mesh_1_normals.bin",
+      "colors_file": "mesh_1_colors.bin"
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 8,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_2_coords.bin",
+      "normals_file": "mesh_2_normals.bin",
+      "colors_file": "mesh_2_colors.bin"
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 9,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_3_coords.bin",
+      "normals_file": "mesh_3_normals.bin",
+      "colors_file": "mesh_3_colors.bin"
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 6,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_4_coords.bin",
+      "normals_file": "mesh_4_normals.bin",
+      "colors_file": "mesh_4_colors.bin"
+    },
+    {
+      "element_count": 1056,
+      "nodes_per_element": 3,
+      "surface_type": 0,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_5_coords.bin",
+      "normals_file": "mesh_5_normals.bin",
+      "colors_file": "mesh_5_colors.bin"
+    }
+  ]
+}

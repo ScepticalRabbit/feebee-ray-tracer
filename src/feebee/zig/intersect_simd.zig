@@ -39,11 +39,11 @@ pub inline fn intersectTri3Pack(
     const dy: LeafVecF = @splat(ray.direction.vec[1]);
     const dz: LeafVecF = @splat(ray.direction.vec[2]);
 
-    const px = dy * pack.e2z - dz * pack.e2y;
-    const py = dz * pack.e2x - dx * pack.e2z;
-    const pz = dx * pack.e2y - dy * pack.e2x;
+    const px = @mulAdd(LeafVecF, dy, pack.e2z, -(dz * pack.e2y));
+    const py = @mulAdd(LeafVecF, dz, pack.e2x, -(dx * pack.e2z));
+    const pz = @mulAdd(LeafVecF, dx, pack.e2y, -(dy * pack.e2x));
 
-    const det = pack.e0x * px + pack.e0y * py + pack.e0z * pz;
+    const det = @mulAdd(LeafVecF, pack.e0x, px, @mulAdd(LeafVecF, pack.e0y, py, pack.e0z * pz));
     const det_ok: LeafVecB = @abs(det) > eps_v;
     if (@as(MaskInt, @bitCast(det_ok)) == 0) {
         return;
@@ -56,23 +56,28 @@ pub inline fn intersectTri3Pack(
     const ty = oy - pack.v0y;
     const tz = oz - pack.v0z;
 
-    const bary_u = (tx * px + ty * py + tz * pz) * inv_det;
+    const bary_u = @mulAdd(LeafVecF, tx, px, @mulAdd(LeafVecF, ty, py, tz * pz)) * inv_det;
     const u_ok: LeafVecB = det_ok & (bary_u >= zero_v) & (bary_u <= one_v);
     if (@as(MaskInt, @bitCast(u_ok)) == 0) {
         return;
     }
 
-    const qx = ty * pack.e0z - tz * pack.e0y;
-    const qy = tz * pack.e0x - tx * pack.e0z;
-    const qz = tx * pack.e0y - ty * pack.e0x;
+    const qx = @mulAdd(LeafVecF, ty, pack.e0z, -(tz * pack.e0y));
+    const qy = @mulAdd(LeafVecF, tz, pack.e0x, -(tx * pack.e0z));
+    const qz = @mulAdd(LeafVecF, tx, pack.e0y, -(ty * pack.e0x));
 
-    const bary_v = (dx * qx + dy * qy + dz * qz) * inv_det;
+    const bary_v = @mulAdd(LeafVecF, dx, qx, @mulAdd(LeafVecF, dy, qy, dz * qz)) * inv_det;
     const uv_ok: LeafVecB = u_ok & (bary_v >= zero_v) & ((bary_u + bary_v) <= one_v);
     if (@as(MaskInt, @bitCast(uv_ok)) == 0) {
         return;
     }
 
-    const t_val = (pack.e2x * qx + pack.e2y * qy + pack.e2z * qz) * inv_det;
+    const t_val = @mulAdd(
+        LeafVecF,
+        pack.e2x,
+        qx,
+        @mulAdd(LeafVecF, pack.e2y, qy, pack.e2z * qz),
+    ) * inv_det;
     const t_min_v: LeafVecF = @splat(ray.t_min);
     const t_max_v: LeafVecF = @splat(ray.t_max);
     const best_t_v: LeafVecF = @splat(best_hit.t);

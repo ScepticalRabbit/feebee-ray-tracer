@@ -46,6 +46,233 @@ pub const AABB = struct {
         }
     }
 
+    pub fn buildForElementBezier(
+        comptime elem_type: meshtypes.ElementType,
+        self: *AABB,
+        element_node_coords: []const F,
+    ) void {
+        switch (elem_type) {
+            .tri3 => self.buildForElement(element_node_coords, 3),
+            .quad4 => self.buildForElement(element_node_coords, 4),
+            .tri6 => {
+                for (0..3) |ii| {
+                    const p0 = element_node_coords[0 * 3 + ii];
+                    const p1 = element_node_coords[1 * 3 + ii];
+                    const p2 = element_node_coords[2 * 3 + ii];
+                    const m01 = element_node_coords[3 * 3 + ii];
+                    const m12 = element_node_coords[4 * 3 + ii];
+                    const m20 = element_node_coords[5 * 3 + ii];
+
+                    const c01 = 2.0 * m01 - 0.5 * (p0 + p1);
+                    const c12 = 2.0 * m12 - 0.5 * (p1 + p2);
+                    const c20 = 2.0 * m20 - 0.5 * (p2 + p0);
+
+                    const min_c = @min(@min(p0, p1), p2);
+                    const max_c = @max(@max(p0, p1), p2);
+                    const min_e = @min(@min(c01, c12), c20);
+                    const max_e = @max(@max(c01, c12), c20);
+
+                    self.corner_min[ii] = @min(self.corner_min[ii], @min(min_c, min_e));
+                    self.corner_max[ii] = @max(self.corner_max[ii], @max(max_c, max_e));
+                }
+            },
+            .quad8, .quad9 => {
+                for (0..3) |ii| {
+                    const p0 = element_node_coords[0 * 3 + ii];
+                    const p1 = element_node_coords[1 * 3 + ii];
+                    const p2 = element_node_coords[2 * 3 + ii];
+                    const p3 = element_node_coords[3 * 3 + ii];
+                    const m01 = element_node_coords[4 * 3 + ii];
+                    const m12 = element_node_coords[5 * 3 + ii];
+                    const m23 = element_node_coords[6 * 3 + ii];
+                    const m30 = element_node_coords[7 * 3 + ii];
+
+                    const c01 = 2.0 * m01 - 0.5 * (p0 + p1);
+                    const c12 = 2.0 * m12 - 0.5 * (p1 + p2);
+                    const c23 = 2.0 * m23 - 0.5 * (p2 + p3);
+                    const c30 = 2.0 * m30 - 0.5 * (p3 + p0);
+
+                    const sum_p = p0 + p1 + p2 + p3;
+                    const sum_m = m01 + m12 + m23 + m30;
+                    const b11 = if (elem_type == .quad9)
+                        4.0 * element_node_coords[8 * 3 + ii] - sum_m + 0.25 * sum_p
+                    else
+                        sum_m - 0.75 * sum_p;
+
+                    const min_c = @min(@min(p0, p1), @min(p2, p3));
+                    const max_c = @max(@max(p0, p1), @max(p2, p3));
+                    const min_e = @min(@min(c01, c12), @min(c23, c30));
+                    const max_e = @max(@max(c01, c12), @max(c23, c30));
+
+                    const lo = @min(@min(min_c, min_e), b11);
+                    const hi = @max(@max(max_c, max_e), b11);
+                    self.corner_min[ii] = @min(self.corner_min[ii], lo);
+                    self.corner_max[ii] = @max(self.corner_max[ii], hi);
+                }
+            },
+        }
+    }
+
+    pub fn buildForElementBezierSubdiv(
+        comptime elem_type: meshtypes.ElementType,
+        self: *AABB,
+        element_node_coords: []const F,
+        subdivs: u8,
+    ) void {
+        if (subdivs == 0 or elem_type == .tri3 or elem_type == .quad4) {
+            buildForElementBezier(elem_type, self, element_node_coords);
+            return;
+        }
+        switch (elem_type) {
+            .tri6 => {
+                for (0..3) |ii| {
+                    const p0 = element_node_coords[0 * 3 + ii];
+                    const p1 = element_node_coords[1 * 3 + ii];
+                    const p2 = element_node_coords[2 * 3 + ii];
+                    const m01 = element_node_coords[3 * 3 + ii];
+                    const m12 = element_node_coords[4 * 3 + ii];
+                    const m20 = element_node_coords[5 * 3 + ii];
+                    const net = [6]F{
+                        p0,
+                        p1,
+                        p2,
+                        2.0 * m01 - 0.5 * (p0 + p1),
+                        2.0 * m12 - 0.5 * (p1 + p2),
+                        2.0 * m20 - 0.5 * (p2 + p0),
+                    };
+                    var lo: F = std.math.inf(F);
+                    var hi: F = -std.math.inf(F);
+                    subdivTri6Axis(net, subdivs, &lo, &hi);
+                    self.corner_min[ii] = @min(self.corner_min[ii], lo);
+                    self.corner_max[ii] = @max(self.corner_max[ii], hi);
+                }
+            },
+            .quad8, .quad9 => {
+                for (0..3) |ii| {
+                    const p0 = element_node_coords[0 * 3 + ii];
+                    const p1 = element_node_coords[1 * 3 + ii];
+                    const p2 = element_node_coords[2 * 3 + ii];
+                    const p3 = element_node_coords[3 * 3 + ii];
+                    const m01 = element_node_coords[4 * 3 + ii];
+                    const m12 = element_node_coords[5 * 3 + ii];
+                    const m23 = element_node_coords[6 * 3 + ii];
+                    const m30 = element_node_coords[7 * 3 + ii];
+
+                    const c01 = 2.0 * m01 - 0.5 * (p0 + p1);
+                    const c12 = 2.0 * m12 - 0.5 * (p1 + p2);
+                    const c23 = 2.0 * m23 - 0.5 * (p2 + p3);
+                    const c30 = 2.0 * m30 - 0.5 * (p3 + p0);
+                    const sum_p = p0 + p1 + p2 + p3;
+                    const sum_m = m01 + m12 + m23 + m30;
+                    const b11 = if (elem_type == .quad9)
+                        4.0 * element_node_coords[8 * 3 + ii] - sum_m + 0.25 * sum_p
+                    else
+                        sum_m - 0.75 * sum_p;
+
+                    const patch = [3][3]F{
+                        .{ p0, c01, p1 },
+                        .{ c30, b11, c12 },
+                        .{ p3, c23, p2 },
+                    };
+                    var lo: F = std.math.inf(F);
+                    var hi: F = -std.math.inf(F);
+                    subdivQuadAxis(patch, subdivs, &lo, &hi);
+                    self.corner_min[ii] = @min(self.corner_min[ii], lo);
+                    self.corner_max[ii] = @max(self.corner_max[ii], hi);
+                }
+            },
+            else => unreachable,
+        }
+    }
+
+    fn subdivTri6Axis(net: [6]F, depth: u8, lo: *F, hi: *F) void {
+        if (depth == 0) {
+            for (net) |val| {
+                lo.* = @min(lo.*, val);
+                hi.* = @max(hi.*, val);
+            }
+            return;
+        }
+        const b200 = net[0];
+        const b020 = net[1];
+        const b002 = net[2];
+        const b110 = net[3];
+        const b011 = net[4];
+        const b101 = net[5];
+
+        const m01 = 0.5 * (b200 + b110);
+        const m10 = 0.5 * (b110 + b020);
+        const e01 = 0.5 * (m01 + m10);
+
+        const m12 = 0.5 * (b020 + b011);
+        const m21 = 0.5 * (b011 + b002);
+        const e12 = 0.5 * (m12 + m21);
+
+        const m20 = 0.5 * (b002 + b101);
+        const m02 = 0.5 * (b101 + b200);
+        const e20 = 0.5 * (m20 + m02);
+
+        const q0 = 0.5 * (b110 + b101);
+        const q1 = 0.5 * (b110 + b011);
+        const q2 = 0.5 * (b011 + b101);
+
+        const next = depth - 1;
+        subdivTri6Axis(.{ b200, e01, e20, m01, q0, m02 }, next, lo, hi);
+        subdivTri6Axis(.{ e01, b020, e12, m10, m12, q1 }, next, lo, hi);
+        subdivTri6Axis(.{ e20, e12, b002, q2, m21, m20 }, next, lo, hi);
+        subdivTri6Axis(.{ e01, e12, e20, q1, q2, q0 }, next, lo, hi);
+    }
+
+    fn splitQuad1D(p0: F, p1: F, p2: F) struct { left: [3]F, right: [3]F } {
+        const a = 0.5 * (p0 + p1);
+        const b = 0.5 * (p1 + p2);
+        const mid = 0.5 * (a + b);
+        return .{
+            .left = .{ p0, a, mid },
+            .right = .{ mid, b, p2 },
+        };
+    }
+
+    fn subdivQuadAxis(patch: [3][3]F, depth: u8, lo: *F, hi: *F) void {
+        if (depth == 0) {
+            for (0..3) |rr| {
+                for (0..3) |cc| {
+                    lo.* = @min(lo.*, patch[rr][cc]);
+                    hi.* = @max(hi.*, patch[rr][cc]);
+                }
+            }
+            return;
+        }
+        var left_h: [3][3]F = undefined;
+        var right_h: [3][3]F = undefined;
+        for (0..3) |rr| {
+            const sp = splitQuad1D(patch[rr][0], patch[rr][1], patch[rr][2]);
+            left_h[rr] = sp.left;
+            right_h[rr] = sp.right;
+        }
+
+        var q00: [3][3]F = undefined;
+        var q01: [3][3]F = undefined;
+        var q10: [3][3]F = undefined;
+        var q11: [3][3]F = undefined;
+        for (0..3) |cc| {
+            const sp_l = splitQuad1D(left_h[0][cc], left_h[1][cc], left_h[2][cc]);
+            const sp_r = splitQuad1D(right_h[0][cc], right_h[1][cc], right_h[2][cc]);
+            for (0..3) |rr| {
+                q00[rr][cc] = sp_l.left[rr];
+                q01[rr][cc] = sp_l.right[rr];
+                q10[rr][cc] = sp_r.left[rr];
+                q11[rr][cc] = sp_r.right[rr];
+            }
+        }
+
+        const next = depth - 1;
+        subdivQuadAxis(q00, next, lo, hi);
+        subdivQuadAxis(q01, next, lo, hi);
+        subdivQuadAxis(q10, next, lo, hi);
+        subdivQuadAxis(q11, next, lo, hi);
+    }
+
     pub fn expandToIncludePoint(self: *AABB, point: [3]F) void {
         for (0..3) |ii| {
             self.corner_min[ii] = @min(self.corner_min[ii], point[ii]);
@@ -197,6 +424,7 @@ pub fn buildAccelerationStructures(
         null,
         scene,
         frame_idx,
+        .{},
     );
 }
 
@@ -205,6 +433,7 @@ pub fn buildAccelerationStructuresWithExecutor(
     chunk_exec: ?*parachunkexec.ParaChunkExecutor,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
+    bvh_cfg: types.BvhConfig,
 ) !Tlas {
     return buildAccelerationStructuresWithThreshold(
         outer_alloc,
@@ -212,6 +441,7 @@ pub fn buildAccelerationStructuresWithExecutor(
         scalingpolicy.bvh_parallel_elem_threshold,
         scene,
         frame_idx,
+        bvh_cfg,
     );
 }
 
@@ -221,6 +451,7 @@ pub fn buildAccelerationStructuresWithThreshold(
     min_parallel_elems: usize,
     scene: *const types.SceneDescriptor,
     frame_idx: usize,
+    bvh_cfg: types.BvhConfig,
 ) !Tlas {
     if (scene.meshes.len > max_bvh_primitives) {
         return error.TooManyMeshes;
@@ -257,6 +488,7 @@ pub fn buildAccelerationStructuresWithThreshold(
             &mesh,
             frame_idx,
             @intCast(mm),
+            bvh_cfg,
         );
         built_count += 1;
         blas_aabbs[mm] = temp_blases[mm].bounding_box;
@@ -501,7 +733,76 @@ fn splitBvhNode(
     return true;
 }
 
-fn buildSingleBlas(
+fn initElementRangeComptime(
+    comptime elem_type: meshtypes.ElementType,
+    comptime strat: types.HighOrdAabbStrat,
+    bezier_subdivs: u8,
+    coords: []const F,
+    frame_coord_base: usize,
+    range_start: usize,
+    range_end: usize,
+    elem_aabbs: []AABB,
+    elem_centroids: [][3]F,
+    elem_indices: []usize,
+) AABB {
+    const nodes_per_elem = comptime elem_type.nodesPerElem();
+    const coords_per_elem = nodes_per_elem * types.node_coords_dim;
+    const is_high_order = comptime switch (elem_type) {
+        .tri3, .quad4 => false,
+        .tri6, .quad8, .quad9 => true,
+    };
+    const rel_buffer: F = if (is_high_order and strat == .expand) 0.1 else 0.0;
+
+    var local_box = AABB.initEmpty();
+    for (range_start..range_end) |ee| {
+        const start = frame_coord_base + ee * coords_per_elem;
+        const elem_slice = coords[start .. start + coords_per_elem];
+        var box = AABB.initEmpty();
+        if (comptime is_high_order and strat == .bezier) {
+            AABB.buildForElementBezierSubdiv(elem_type, &box, elem_slice, bezier_subdivs);
+            box.expand(0.0, buildconfig.tol.aabb_min_buffer);
+        } else {
+            box.buildForElement(elem_slice, nodes_per_elem);
+            box.expand(rel_buffer, buildconfig.tol.aabb_min_buffer);
+        }
+        elem_aabbs[ee] = box;
+        elem_centroids[ee] = computeElementCentroid(elem_slice, nodes_per_elem);
+        elem_indices[ee] = ee;
+        local_box.expandToIncludeAABB(box);
+    }
+    return local_box;
+}
+
+fn initElementRange(
+    elem_type: meshtypes.ElementType,
+    bvh_cfg: types.BvhConfig,
+    coords: []const F,
+    frame_coord_base: usize,
+    range_start: usize,
+    range_end: usize,
+    elem_aabbs: []AABB,
+    elem_centroids: [][3]F,
+    elem_indices: []usize,
+) AABB {
+    return switch (elem_type) {
+        inline else => |et| switch (bvh_cfg.highord_aabb_strat) {
+            inline else => |st| initElementRangeComptime(
+                et,
+                st,
+                bvh_cfg.bezier_subdivs,
+                coords,
+                frame_coord_base,
+                range_start,
+                range_end,
+                elem_aabbs,
+                elem_centroids,
+                elem_indices,
+            ),
+        },
+    };
+}
+
+pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
     chunk_exec: ?*parachunkexec.ParaChunkExecutor,
@@ -509,6 +810,7 @@ fn buildSingleBlas(
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
     blas_idx: i32,
+    bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
     const req_workers: u16 = if (chunk_exec) |exec|
@@ -528,6 +830,7 @@ fn buildSingleBlas(
             mesh,
             frame_idx,
             blas_idx,
+            bvh_cfg,
         );
     }
 
@@ -537,6 +840,7 @@ fn buildSingleBlas(
         mesh,
         frame_idx,
         blas_idx,
+        bvh_cfg,
     );
 }
 
@@ -546,6 +850,7 @@ fn buildSingleBlasSerial(
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
     blas_idx: i32,
+    bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
     const nodes_per_elem = mesh.element_type.nodesPerElem();
@@ -553,27 +858,20 @@ fn buildSingleBlasSerial(
     const frame_coord_stride = elem_count * coords_per_elem;
     const frame_coord_base = frame_idx * frame_coord_stride;
 
-    var elem_aabbs = try local_alloc.alloc(AABB, elem_count);
-    var elem_centroids = try local_alloc.alloc([3]F, elem_count);
-    var elem_indices = try local_alloc.alloc(usize, elem_count);
-    var mesh_aabb = AABB.initEmpty();
-
-    const aabb_rel_buffer: F = switch (mesh.element_type) {
-        .tri3, .quad4 => 0.0,
-        .tri6, .quad8, .quad9 => 0.1,
-    };
-
-    for (0..elem_count) |ee| {
-        const start = frame_coord_base + ee * coords_per_elem;
-        const elem_slice = mesh.coordinates[start .. start + coords_per_elem];
-        var box = AABB.initEmpty();
-        box.buildForElement(elem_slice, nodes_per_elem);
-        box.expand(aabb_rel_buffer, buildconfig.tol.aabb_min_buffer);
-        elem_aabbs[ee] = box;
-        elem_centroids[ee] = computeElementCentroid(elem_slice, nodes_per_elem);
-        elem_indices[ee] = ee;
-        mesh_aabb.expandToIncludeAABB(box);
-    }
+    const elem_aabbs = try local_alloc.alloc(AABB, elem_count);
+    const elem_centroids = try local_alloc.alloc([3]F, elem_count);
+    const elem_indices = try local_alloc.alloc(usize, elem_count);
+    const mesh_aabb = initElementRange(
+        mesh.element_type,
+        bvh_cfg,
+        mesh.coordinates,
+        frame_coord_base,
+        0,
+        elem_count,
+        elem_aabbs,
+        elem_centroids,
+        elem_indices,
+    );
 
     var nodes_list: std.ArrayList(BlasNode) = .empty;
     var node_min_idx: std.ArrayList(usize) = .empty;
@@ -918,6 +1216,7 @@ fn buildSingleBlasParallel(
     mesh: *const types.MeshDescriptor,
     frame_idx: usize,
     blas_idx: i32,
+    bvh_cfg: types.BvhConfig,
 ) !Blas {
     const elem_count = mesh.element_count;
     const nodes_per_elem = mesh.element_type.nodesPerElem();
@@ -933,17 +1232,11 @@ fn buildSingleBlasParallel(
         box.* = AABB.initEmpty();
     }
 
-    const aabb_rel_buffer: F = switch (mesh.element_type) {
-        .tri3, .quad4 => 0.0,
-        .tri6, .quad8, .quad9 => 0.1,
-    };
-
     const InitElemsCtx = struct {
         coords: []const F,
         frame_coord_base: usize,
-        coords_per_elem: usize,
-        nodes_per_elem: usize,
-        aabb_rel_buffer: F,
+        elem_type: meshtypes.ElementType,
+        bvh_cfg: types.BvhConfig,
         elem_aabbs: []AABB,
         elem_centroids: [][3]F,
         elem_indices: []usize,
@@ -957,31 +1250,25 @@ fn buildSingleBlasParallel(
             range_end: usize,
         ) void {
             const ctx: *const InitElemsCtx = @ptrCast(@alignCast(ctx_ptr));
-            var local_box = AABB.initEmpty();
-            for (range_start..range_end) |ee| {
-                const start = ctx.frame_coord_base + ee * ctx.coords_per_elem;
-                const elem_slice = ctx.coords[start .. start + ctx.coords_per_elem];
-                var box = AABB.initEmpty();
-                box.buildForElement(elem_slice, ctx.nodes_per_elem);
-                box.expand(ctx.aabb_rel_buffer, buildconfig.tol.aabb_min_buffer);
-                ctx.elem_aabbs[ee] = box;
-                ctx.elem_centroids[ee] = computeElementCentroid(
-                    elem_slice,
-                    ctx.nodes_per_elem,
-                );
-                ctx.elem_indices[ee] = ee;
-                local_box.expandToIncludeAABB(box);
-            }
-            ctx.worker_aabbs[chunk_idx] = local_box;
+            ctx.worker_aabbs[chunk_idx] = initElementRange(
+                ctx.elem_type,
+                ctx.bvh_cfg,
+                ctx.coords,
+                ctx.frame_coord_base,
+                range_start,
+                range_end,
+                ctx.elem_aabbs,
+                ctx.elem_centroids,
+                ctx.elem_indices,
+            );
         }
     };
 
     var init_ctx = InitElemsCtx{
         .coords = mesh.coordinates,
         .frame_coord_base = frame_coord_base,
-        .coords_per_elem = coords_per_elem,
-        .nodes_per_elem = nodes_per_elem,
-        .aabb_rel_buffer = aabb_rel_buffer,
+        .elem_type = mesh.element_type,
+        .bvh_cfg = bvh_cfg,
         .elem_aabbs = elem_aabbs,
         .elem_centroids = elem_centroids,
         .elem_indices = elem_indices,
@@ -1444,7 +1731,7 @@ fn buildSingleBlasParallel(
     };
 }
 
-fn buildTlasNodes(
+pub fn buildTlasNodes(
     local_alloc: std.mem.Allocator,
     centroids: []const [3]F,
     aabbs: []const AABB,

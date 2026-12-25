@@ -69,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (0..warmups) |_| {
         for (0..loaded.scene.frame_count) |ff| {
-            var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+            var tlas = try feebee.accel.buildAccelerationStructuresWithExecutor(
                 outer_alloc,
                 exec_ptr,
                 &loaded.scene,
@@ -113,7 +113,7 @@ pub fn main(init: std.process.Init) !void {
 
         for (0..loaded.scene.frame_count) |ff| {
             const t_bvh_0 = Timestamp.now(io, .awake);
-            var tlas = try feebee.bvh.buildAccelerationStructuresWithExecutor(
+            var tlas = try feebee.accel.buildAccelerationStructuresWithExecutor(
                 outer_alloc,
                 exec_ptr,
                 &loaded.scene,

@@ -1,0 +1,83 @@
+{
+  "image_width": 640,
+  "image_height": 360,
+  "frame_count": 1,
+  "samples": 8,
+  "min_samples": 1,
+  "adaptive_error_threshold": 0.0,
+  "shading": 1,
+  "texture_sampler": 5,
+  "max_depth": 15,
+  "min_refractive_depth": 4,
+  "refractive_index": 1.0003,
+  "background_color": [
+    0.7,
+    0.7,
+    0.7
+  ],
+  "grayscale": true,
+  "cameras": [
+    {
+      "center": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "pixel_00_center": [
+        -0.3129803907575253,
+        0.17583718353983036,
+        -1.0
+      ],
+      "pixel_spacing": [
+        0.0009795943372692497,
+        0.0,
+        0.0,
+        -0.0,
+        -0.00097959433726925,
+        -0.0
+      ],
+      "defocus_disc": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "element_count": 400,
+      "nodes_per_element": 3,
+      "surface_type": 1,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_0_coords.bin",
+      "normals_file": "mesh_0_normals.bin",
+      "uvs_file": "mesh_0_uvs.bin",
+      "texture_file": "../shared_speckle.bmp",
+      "texture_height": 2056,
+      "texture_width": 2464
+    },
+    {
+      "element_count": 24,
+      "nodes_per_element": 8,
+      "surface_type": 1,
+      "material": 1,
+      "object_type": 0,
+      "priority": 0,
+      "refractive_index": 1.0003,
+      "thickness": 1.0,
+      "coords_file": "mesh_1_coords.bin",
+      "normals_file": "mesh_1_normals.bin",
+      "uvs_file": "mesh_1_uvs.bin",
+      "texture_file": "../shared_speckle.bmp",
+      "texture_height": 2056,
+      "texture_width": 2464
+    }
+  ]
+}

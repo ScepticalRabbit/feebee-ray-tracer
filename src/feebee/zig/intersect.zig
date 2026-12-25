@@ -15,6 +15,9 @@ const ray_mod = @import("ray.zig");
 const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
+const tinycurvebvh = @import("tinycurvebvh.zig");
+const tinybvh = @import("tinybvh.zig");
+const accel = @import("accel.zig");
 const bvh_simd = @import("bvh_simd.zig");
 const intersect_simd = @import("intersect_simd.zig");
 const shapefun = @import("shapefun.zig");
@@ -42,7 +45,8 @@ pub const RaySlabData = struct {
     t_hi: F,
 };
 
-pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
+pub fn ElemKernel(comptime elem_type: meshtypes.ElementType, comptime BlasT: type) type {
+    const HitT = ClosestHit(BlasT);
     return struct {
         pub const element_type: meshtypes.ElementType = elem_type;
         pub const nodes_num: usize = elem_type.nodesPerElem();
@@ -59,13 +63,14 @@ pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
         pub inline fn intersectClosest(
             ray: ray_mod.Ray,
             proj_basis: ProjBasis,
-            mesh_blas: *const bvh.Blas,
+            mesh_blas: *const BlasT,
             elem_idx: usize,
             elem_coords: []const F,
-            best_hit: *ClosestHit,
+            best_hit: *HitT,
         ) void {
             switch (elem_type) {
                 .tri3 => intersectTri3Closest(
+                    BlasT,
                     ray,
                     mesh_blas,
                     elem_idx,
@@ -73,6 +78,7 @@ pub fn ElemKernel(comptime elem_type: meshtypes.ElementType) type {
                     best_hit,
                 ),
                 .quad4 => intersectQuad4Closest(
+                    BlasT,
                     ray,
                     mesh_blas,
                     elem_idx,
@@ -125,13 +131,15 @@ const TraversalEntry = struct {
     t_near: F,
 };
 
-const ClosestHit = struct {
-    t: F = std.math.inf(F),
-    interp_coords: Vec3F = Vec3F.initZeros(),
-    geometric_normal: Vec3F = Vec3F.initZeros(),
-    mesh_blas: ?*const bvh.Blas = null,
-    elem_idx: usize = 0,
-};
+fn ClosestHit(comptime BlasT: type) type {
+    return struct {
+        t: F = std.math.inf(F),
+        interp_coords: Vec3F = Vec3F.initZeros(),
+        geometric_normal: Vec3F = Vec3F.initZeros(),
+        mesh_blas: ?*const BlasT = null,
+        elem_idx: usize = 0,
+    };
+}
 
 const max_hull_points: usize = 12;
 const eps_sub_det: F = 1.0e-12;
@@ -264,11 +272,12 @@ pub inline fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
 }
 
 inline fn intersectTri3Closest(
+    comptime BlasT: type,
     ray: ray_mod.Ray,
-    mesh_blas: *const bvh.Blas,
+    mesh_blas: *const BlasT,
     elem_idx: usize,
     elem_coords: []const F,
-    best_hit: *ClosestHit,
+    best_hit: *ClosestHit(BlasT),
 ) void {
     const eps: F = 1.0e-12;
     const node0 = Vec3F.initSlice(elem_coords[0..3]);
@@ -315,8 +324,8 @@ pub fn intersectTri3(
     ray: ray_mod.Ray,
     elem_coords: []const F,
 ) ElemHit {
-    var best_hit = ClosestHit{};
-    intersectTri3Closest(ray, undefined, 0, elem_coords, &best_hit);
+    var best_hit = ClosestHit(bvh.Blas){};
+    intersectTri3Closest(bvh.Blas, ray, undefined, 0, elem_coords, &best_hit);
     return .{
         .t = best_hit.t,
         .interp_coords = best_hit.interp_coords,
@@ -325,11 +334,12 @@ pub fn intersectTri3(
 }
 
 inline fn intersectQuad4Closest(
+    comptime BlasT: type,
     ray: ray_mod.Ray,
-    mesh_blas: *const bvh.Blas,
+    mesh_blas: *const BlasT,
     elem_idx: usize,
     elem_coords: []const F,
-    best_hit: *ClosestHit,
+    best_hit: *ClosestHit(BlasT),
 ) void {
     const eps: F = 1.0e-11;
     const corner_bl = Vec3F.initSlice(elem_coords[0..3]);
@@ -440,8 +450,8 @@ pub fn intersectQuad4(
     ray: ray_mod.Ray,
     elem_coords: []const F,
 ) ElemHit {
-    var best_hit = ClosestHit{};
-    intersectQuad4Closest(ray, undefined, 0, elem_coords, &best_hit);
+    var best_hit = ClosestHit(bvh.Blas){};
+    intersectQuad4Closest(bvh.Blas, ray, undefined, 0, elem_coords, &best_hit);
     return .{
         .t = best_hit.t,
         .interp_coords = best_hit.interp_coords,
@@ -534,15 +544,16 @@ pub fn intersectCurvedElem(
 
 pub fn intersectTlas(
     ray: ray_mod.Ray,
-    scene_tlas: *const bvh.Tlas,
+    scene_tlas: anytype,
     shading: types.ShadingType,
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
 ) bool {
+    const BlasT = std.meta.Child(@TypeOf(scene_tlas.blases));
     const slab = initRaySlabData(ray);
     const tlas_nodes = scene_tlas.tlas_nodes.ptr;
     const blases = scene_tlas.blases.ptr;
-    var best_hit = ClosestHit{ .t = hit_out.t };
+    var best_hit = ClosestHit(BlasT){ .t = hit_out.t };
     var root_t_near: F = undefined;
     if (!intersectAABB(
         tlas_nodes[0].bounding_box,
@@ -609,6 +620,7 @@ pub fn intersectTlas(
             const end_blas: usize = start_blas + @as(usize, node.blas_count);
             for (start_blas..end_blas) |bb| {
                 intersectBlas(
+                    BlasT,
                     ray,
                     &blases[bb],
                     slab,
@@ -639,12 +651,44 @@ pub fn intersectTlas(
 
 noinline fn finalizeClosestHit(
     ray: ray_mod.Ray,
-    best_hit: ClosestHit,
+    best_hit: anytype,
     shading: types.ShadingType,
     sampler_type: types.TextureSampler,
     hit_out: *types.HitRecord,
 ) bool {
     const win_blas = best_hit.mesh_blas orelse return false;
+    if (comptime @TypeOf(win_blas.*) == accel.Blas) {
+        switch (win_blas.*) {
+            inline else => |*sub_blas| {
+                return finalizeClosestHitConcrete(
+                    ray,
+                    sub_blas,
+                    best_hit,
+                    shading,
+                    sampler_type,
+                    hit_out,
+                );
+            },
+        }
+    }
+    return finalizeClosestHitConcrete(
+        ray,
+        win_blas,
+        best_hit,
+        shading,
+        sampler_type,
+        hit_out,
+    );
+}
+
+fn finalizeClosestHitConcrete(
+    ray: ray_mod.Ray,
+    win_blas: anytype,
+    best_hit: anytype,
+    shading: types.ShadingType,
+    sampler_type: types.TextureSampler,
+    hit_out: *types.HitRecord,
+) bool {
     hit_out.t = best_hit.t;
     hit_out.elem_interp_coords = best_hit.interp_coords;
     hit_out.point_intersection = ray_mod.rayAtT(best_hit.t, ray);
@@ -658,7 +702,8 @@ noinline fn finalizeClosestHit(
     hit_out.thickness = win_blas.thickness;
     switch (win_blas.element_type) {
         inline else => |elem_type| overwriteHitElem(
-            ElemKernel(elem_type).nodes_num,
+            elem_type.nodesPerElem(),
+            @TypeOf(win_blas.*),
             win_blas,
             best_hit.elem_idx,
             shading,
@@ -670,14 +715,39 @@ noinline fn finalizeClosestHit(
 }
 
 pub fn intersectBlas(
+    comptime BlasT: type,
     ray: ray_mod.Ray,
-    mesh_blas: *const bvh.Blas,
+    mesh_blas: *const BlasT,
     slab: RaySlabData,
-    best_hit: *ClosestHit,
+    best_hit: *ClosestHit(BlasT),
 ) void {
+    if (comptime BlasT == accel.Blas) {
+        switch (mesh_blas.*) {
+            inline else => |*sub_blas| {
+                const SubT = @TypeOf(sub_blas.*);
+                var sub_hit = ClosestHit(SubT){ .t = best_hit.t };
+                intersectBlas(SubT, ray, sub_blas, slab, &sub_hit);
+                if (sub_hit.mesh_blas != null) {
+                    best_hit.* = .{
+                        .t = sub_hit.t,
+                        .interp_coords = sub_hit.interp_coords,
+                        .geometric_normal = sub_hit.geometric_normal,
+                        .mesh_blas = mesh_blas,
+                        .elem_idx = sub_hit.elem_idx,
+                    };
+                }
+            },
+        }
+        return;
+    }
+    if (comptime BlasT == tinybvh.Blas) {
+        tinybvh.intersectBlasClosest(ClosestHit(BlasT), ray, mesh_blas, best_hit);
+        return;
+    }
     switch (mesh_blas.element_type) {
         inline else => |elem_type| intersectBlasKernel(
-            ElemKernel(elem_type),
+            BlasT,
+            ElemKernel(elem_type, BlasT),
             ray,
             mesh_blas,
             slab,
@@ -687,12 +757,87 @@ pub fn intersectBlas(
 }
 
 noinline fn intersectBlasKernel(
+    comptime BlasT: type,
     comptime GK: type,
     ray: ray_mod.Ray,
-    mesh_blas: *const bvh.Blas,
+    mesh_blas: *const BlasT,
     slab: RaySlabData,
-    best_hit: *ClosestHit,
+    best_hit: *ClosestHit(BlasT),
 ) void {
+    const HitT = ClosestHit(BlasT);
+    if (comptime BlasT == tinycurvebvh.Blas) {
+        if (comptime (buildconfig.simd_leaf != .off and GK.element_type == .tri3)) {
+            if (mesh_blas.bvh4_flat.len > 0) {
+                tinycurvebvh.traverseBvh4Tri3(
+                    HitT,
+                    ray,
+                    mesh_blas,
+                    slab.inv_dir.vec,
+                    best_hit,
+                );
+                return;
+            }
+        }
+        const proj_basis = GK.initBasis(ray);
+        const LeafCtx = struct {
+            ray: ray_mod.Ray,
+            proj_basis: @TypeOf(proj_basis),
+            mesh_blas: *const tinycurvebvh.Blas,
+            best_hit: *HitT,
+        };
+        const leaf_fn = struct {
+            fn run(ctx: LeafCtx, range: tinycurvebvh.LeafRange, t_cur: *F) void {
+                if (comptime (buildconfig.simd_leaf != .off and GK.element_type == .tri3)) {
+                    const pack_offset: usize = range.pack_first;
+                    const pack_count = bvh_simd.packsForLeaf(range.elem_count);
+                    const packs = ctx.mesh_blas.leaf_tri3_packs.ptr;
+                    for (pack_offset..pack_offset + pack_count) |pp| {
+                        intersect_simd.intersectTri3Pack(
+                            HitT,
+                            ctx.ray,
+                            ctx.mesh_blas,
+                            &packs[pp],
+                            ctx.best_hit,
+                        );
+                    }
+                } else {
+                    const leaf_coords = ctx.mesh_blas.leaf_coords.ptr;
+                    const elem_offset: usize = range.first_elem;
+                    for (0..range.elem_count) |ll| {
+                        const elem_idx: usize = elem_offset + ll;
+                        const base = elem_idx * GK.coords_per_elem;
+                        const elem_coords = leaf_coords[base .. base + GK.coords_per_elem];
+                        GK.intersectClosest(
+                            ctx.ray,
+                            ctx.proj_basis,
+                            ctx.mesh_blas,
+                            elem_idx,
+                            elem_coords,
+                            ctx.best_hit,
+                        );
+                    }
+                }
+                t_cur.* = ctx.best_hit.t;
+            }
+        }.run;
+
+        tinycurvebvh.traverseBvh4(
+            LeafCtx,
+            leaf_fn,
+            mesh_blas,
+            ray.origin.vec,
+            slab.inv_dir.vec,
+            best_hit.t,
+            .{
+                .ray = ray,
+                .proj_basis = proj_basis,
+                .mesh_blas = mesh_blas,
+                .best_hit = best_hit,
+            },
+        );
+        return;
+    }
+
     const tree_nodes = mesh_blas.tree_nodes.ptr;
     const leaf_coords = mesh_blas.leaf_coords.ptr;
     var root_t_near: F = undefined;
@@ -764,7 +909,7 @@ noinline fn intersectBlasKernel(
                 const packs = mesh_blas.leaf_tri3_packs.ptr;
                 for (pack_offset..(pack_offset + pack_count)) |pp| {
                     intersect_simd.intersectTri3Pack(
-                        ClosestHit,
+                        HitT,
                         ray,
                         mesh_blas,
                         &packs[pp],
@@ -1079,7 +1224,8 @@ fn solveLinear3x3Cols(col0: Vec3F, col1: Vec3F, col2: Vec3F, rhs: Vec3F) ?Vec3F 
 
 fn overwriteHitElem(
     comptime N: usize,
-    mesh_blas: *const bvh.Blas,
+    comptime BlasT: type,
+    mesh_blas: *const BlasT,
     elem_idx: usize,
     shading: types.ShadingType,
     sampler_type: types.TextureSampler,

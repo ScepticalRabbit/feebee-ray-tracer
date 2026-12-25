@@ -133,7 +133,10 @@ pub fn loadBenchScene(
         }
         if (jm.texture_file) |tf| {
             const tex_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ case_dir, tf });
-            const tex_img = try imageio.loadFIMG(alloc, io, tex_path);
+            const tex_img = if (std.mem.endsWith(u8, tex_path, ".bmp"))
+                try imageio.loadBMP8(alloc, io, tex_path)
+            else
+                try imageio.loadFIMG(alloc, io, tex_path);
             texture = .{
                 .data = tex_img.data,
                 .height = tex_img.height,

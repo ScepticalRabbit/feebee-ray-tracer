@@ -275,7 +275,7 @@ def main() -> int:
         default="1e5",
         help=(
             "Comma-separated presets: fullraster,geom,1e2,1e3,1e4,1e5,1e6,"
-            "sphere200,sphere2000 (default: 1e5)"
+            "sphere200,sphere2000,sphere20000 (default: 1e5)"
         ),
     )
     parser.add_argument(
@@ -307,6 +307,7 @@ def main() -> int:
             "1e5",
             "sphere200",
             "sphere2000",
+            "sphere20000",
         ]
     else:
         sizes = [s.strip() for s in args.sizes.split(",") if s.strip()]
@@ -351,6 +352,14 @@ def main() -> int:
                     etype,
                     out_dir,
                     n_target=2000,
+                    write_fields=args.write_fields,
+                )
+            elif size_tag == "sphere20000":
+                out_dir = out_root / f"{etype}_sphere20000"
+                n_nodes, n_elems = generate_sphere(
+                    etype,
+                    out_dir,
+                    n_target=20000,
                     write_fields=args.write_fields,
                 )
             else:

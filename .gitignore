@@ -9,6 +9,7 @@ build/
 file-out/
 .zig-cache/
 zig-out/
+zig-pkg/
 out/
 out_riley_py/
 out-riley-py/
@@ -22,12 +23,13 @@ bin/
 # Do not keep any large output directories with images or other output in them
 out/
 out*/
-data/full/
 data/bench/*
 !data/bench/gen_bench_data.py
 gold/*
 !gold/fast/
 !gold/fast/**
+!gold/full/
+!gold/full/**
 /verif/results/
 /verif/verif_[0-9]*/
 /gold/verif_new/
@@ -61,11 +63,15 @@ maths/
 *.png
 *.jpg
 
-# Exceptions: committed fast benchmark meshes and gold reference outputs
+# Exceptions: committed fast and full benchmark meshes and gold reference outputs
 !data/fast/
 !data/fast/**
+!data/full/
+!data/full/**
 !gold/fast/
 !gold/fast/**
+!gold/full/
+!gold/full/**
 
 # Misc
 *.swp
