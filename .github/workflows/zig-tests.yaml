@@ -40,6 +40,9 @@ jobs:
       - name: Run fast C++ parity suite (ReleaseSafe, f64)
         run: zig build test-fast -Doptimize=ReleaseSafe -Dprecision=f64
 
+      - name: Run full C++ parity suite (ReleaseSafe, f64)
+        run: zig build test-full -Doptimize=ReleaseSafe -Dprecision=f64
+
       - name: Run quickstart demo smoke check
         run: |
           zig build demo00-quickstart -Doptimize=Debug

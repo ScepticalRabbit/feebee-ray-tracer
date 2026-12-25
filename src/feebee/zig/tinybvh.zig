@@ -28,7 +28,7 @@ const AABB = bvh.AABB;
 pub const Blas = struct {
     handle: *c.tbvh_bvh,
     /// Padded 4-float vertex buffer used only when `F == f32`.
-    verts_f32: []f32 = &.{},
+    verts_f32: []align(16) f32 = &.{},
     leaf_coords: []F,
     leaf_normals: []F,
     leaf_attrs: []F,
@@ -277,7 +277,7 @@ pub fn buildSingleBlas(
         settings.flags & ~c.TBVH_BUILD_THREADED;
     _ = c.tbvh_set_build_settings(handle, &settings);
 
-    var verts_f32: []f32 = &.{};
+    var verts_f32: []align(16) f32 = &.{};
     errdefer if (verts_f32.len > 0) outer_alloc.free(verts_f32);
 
     if (comptime F == f64) {
@@ -292,7 +292,11 @@ pub fn buildSingleBlas(
             return error.TinyBvhBuildFailed;
         }
     } else {
-        verts_f32 = try outer_alloc.alloc(f32, elem_count * 3 * 4);
+        verts_f32 = try outer_alloc.alignedAlloc(
+            f32,
+            std.mem.Alignment.fromByteUnits(16),
+            elem_count * 3 * 4,
+        );
         for (0..elem_count * 3) |vv| {
             verts_f32[vv * 4 + 0] = leaf_coords[vv * 3 + 0];
             verts_f32[vv * 4 + 1] = leaf_coords[vv * 3 + 1];

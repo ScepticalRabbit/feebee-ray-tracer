@@ -209,6 +209,77 @@ pub fn loadFIMG(
     };
 }
 
+/// Load an uncompressed 8-bit grayscale BMP as a `[height][width]` normalized float image.
+pub fn loadBMP8(
+    outer_alloc: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+) !FloatImage {
+    const cwd = std.Io.Dir.cwd();
+    var file = try cwd.openFile(io, path, .{ .mode = .read_only });
+    defer file.close(io);
+
+    var read_buf: [8192]u8 = undefined;
+    var file_reader = file.reader(io, &read_buf);
+    const reader = &file_reader.interface;
+
+    const sig0 = try reader.takeByte();
+    const sig1 = try reader.takeByte();
+    if (sig0 != 'B' or sig1 != 'M') {
+        return error.InvalidBMP;
+    }
+    _ = try reader.takeInt(u32, .little); // file size
+    _ = try reader.takeInt(u32, .little); // reserved
+    const pixel_offset = try reader.takeInt(u32, .little);
+
+    const dib_size = try reader.takeInt(u32, .little);
+    if (dib_size < 40 or pixel_offset < 14 + dib_size) {
+        return error.InvalidBMP;
+    }
+    const width_i32 = try reader.takeInt(i32, .little);
+    const height_i32 = try reader.takeInt(i32, .little);
+    const planes = try reader.takeInt(u16, .little);
+    const bpp = try reader.takeInt(u16, .little);
+    const compression = try reader.takeInt(u32, .little);
+    if (width_i32 <= 0 or height_i32 == 0 or planes != 1 or bpp != 8 or compression != 0) {
+        return error.UnsupportedBMP;
+    }
+
+    const width: usize = @intCast(width_i32);
+    const top_down = height_i32 < 0;
+    const height: usize = @intCast(@abs(height_i32));
+
+    // Skip remaining header + palette bytes up to pixel_offset (already read 34 bytes).
+    const skip_bytes: usize = @as(usize, pixel_offset) - 34;
+    for (0..skip_bytes) |_| {
+        _ = try reader.takeByte();
+    }
+
+    const row_stride: usize = (width + 3) & ~@as(usize, 3);
+    const row_pad: usize = row_stride - width;
+    const data = try outer_alloc.alloc(F, width * height);
+    errdefer outer_alloc.free(data);
+
+    for (0..height) |rr| {
+        const dst_row = if (top_down) rr else (height - 1 - rr);
+        const row_base = dst_row * width;
+        for (0..width) |cc| {
+            const byte = try reader.takeByte();
+            data[row_base + cc] = @as(F, @floatFromInt(byte)) / 255.0;
+        }
+        for (0..row_pad) |_| {
+            _ = try reader.takeByte();
+        }
+    }
+
+    return .{
+        .width = width,
+        .height = height,
+        .channels = 1,
+        .data = data,
+    };
+}
+
 // --------------------------------------------------------------------------------------
 // Private Helper Functions
 // --------------------------------------------------------------------------------------

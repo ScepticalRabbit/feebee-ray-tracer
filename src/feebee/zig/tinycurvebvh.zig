@@ -85,7 +85,7 @@ pub const Bvh4Node = struct {
     /// 8-octant front-to-back lane permutation: slot `s` for octant `o` is
     /// `(perm[s] >> (o * 2)) & 3`, with `s = 3` nearest and `s = 0` farthest.
     perm: [4]u32 = .{ 0, 0, 0, 0 },
-    _pad: [8]u32 = .{ 0, 0, 0, 0, 0, 0, 0, 0 },
+    _pad: [if (F == f64) 8 else 0]u32 = @splat(0),
 };
 
 pub const Tri4Leaf = struct {
@@ -100,7 +100,7 @@ pub const Tri4Leaf = struct {
     e2z: Vec4F = @splat(0.0),
     elem_idx: [4]u32 = .{ 0, 0, 0, 0 },
     valid_mask: u32 = 0,
-    _pad: [3]u32 = .{ 0, 0, 0 },
+    _pad: [if (F == f64) 3 else 7]u32 = @splat(0),
 };
 
 pub const bvh4_block_bytes: usize = 64;
