@@ -130,6 +130,16 @@ pub fn build(b: *std.Build) void {
             .description = "Run full-resolution C++ Feebee parity suite",
             .source_path = "src/test_full_parity.zig",
         },
+        .{
+            .step_name = "test-basic",
+            .description = "Run Riley-equivalent basic .ray_cast test suite",
+            .source_path = "src/test_basic.zig",
+        },
+        .{
+            .step_name = "test-verif",
+            .description = "Run Riley-equivalent analytic .ray_cast verification suite",
+            .source_path = "src/test_verif.zig",
+        },
     };
 
     const all_tests_step = b.step("test", "Run default test suite");

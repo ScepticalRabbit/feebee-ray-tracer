@@ -189,4 +189,8 @@ Public entry points (`outer_alloc`, `user_io`, inputs, non-const outputs last):
 4. **Feebee Phase 2c — Distortion Models & PSFs:**
    - Wire `CameraPrepared.calcPinholeRasterPoint` (all Luca distortion models) into `ray_cast` and `ray_trace`.
    - Add `halo_px` tile subpixel scratch + `prep_psf` separable resolve in `ray_cast` (and PSF support in `ray_trace`).
-   - Cross-verify Feebee `ray_cast` vs Riley pixel-for-pixel on distorted, PSF-blurred curved scenes.
+   - Split rendering machinery into `raycommon.zig`, `raycast.zig`, and `raytrace.zig` (with `render.zig` orchestrating frames/cameras).
+5. **Feebee Phase 2d — Replicate Riley `test-verif` and `test-basic` Suites (`.ray_cast`):**
+   - Port Riley's `test-basic` suite (`oneelem`, `twoshapes`, `featurezoo`, `shaderpipe`) using `.ray_cast` mode and compare against Riley's `gold/basic` reference outputs, dumping failures (`render`, `ref`, `diff`) to `./fails/<case>/` (gitignored).
+   - Port Riley's `test-verif` analytic verification suite (`A1 element solver`, `A2 lens reprojection`, `B silhouette & edge crossings`, `A1/C material reprojection`, `E visibility`, `F production strip folds`, `distortion roundtrip`, `distortion oracle`) for Feebee's `.ray_cast` path and intersection kernels.
+   - Expose `zig build test-basic` and `zig build test-verif` targets in `build.zig`.

@@ -50,6 +50,9 @@ pub const parachunkexec = luca.parachunkexec;
 
 // Native Feebee modules
 pub const ray = @import("ray.zig");
+pub const raycommon = @import("raycommon.zig");
+pub const raycast = @import("raycast.zig");
+pub const raytrace = @import("raytrace.zig");
 pub const types = @import("types.zig");
 pub const sceneprep = @import("sceneprep.zig");
 pub const bvh = @import("bvh.zig");
