@@ -237,7 +237,7 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("install-bench-perf", "Build zig-out/bin/bench-perf");
     bench_step.dependOn(&install_bench.step);
 
-    const bench_geom_exe = createDemoExe(
+    const bench_bvh_exe = createDemoExe(
         b,
         target,
         optimize,
@@ -245,17 +245,66 @@ pub fn build(b: *std.Build) void {
         build_options_module,
         feebee_module,
         .{
-            .step_name = "bench-geom",
-            .description = "Large-mesh Riley-style geometry BVH benchmark",
-            .source_path = "src/bench_geom.zig",
+            .step_name = "bench-bvh",
+            .description = "Large-mesh BVH build and traversal benchmark",
+            .source_path = "src/bench_bvh.zig",
         },
     );
-    const install_bench_geom = b.addInstallArtifact(bench_geom_exe, .{});
-    const bench_geom_step = b.step(
-        "install-bench-geom",
-        "Build zig-out/bin/bench-geom",
+    const install_bench_bvh = b.addInstallArtifact(bench_bvh_exe, .{});
+    const bench_bvh_step = b.step(
+        "install-bench-bvh",
+        "Build zig-out/bin/bench-bvh",
     );
-    bench_geom_step.dependOn(&install_bench_geom.step);
+    bench_bvh_step.dependOn(&install_bench_bvh.step);
+
+    const benches = [_]RunEntry{
+        .{
+            .step_name = "bench-fullraster",
+            .description = "Run the Riley-style fullraster benchmark",
+            .source_path = "src/bench_fullraster.zig",
+        },
+        .{
+            .step_name = "bench-geom",
+            .description = "Run the Riley-style geom benchmark",
+            .source_path = "src/bench_geom.zig",
+        },
+    };
+    const bench_bins_step = b.step(
+        "install-bench-bins",
+        "Install benchmark binaries under the selected prefix bin directory",
+    );
+    for (benches) |entry| {
+        const run_exe = createDemoExe(
+            b,
+            target,
+            optimize,
+            strip,
+            build_options_module,
+            feebee_module,
+            entry,
+        );
+        const run_cmd = b.addRunArtifact(run_exe);
+        run_cmd.addPassthruArgs();
+        const run_step = b.step(entry.step_name, entry.description);
+        run_step.dependOn(&run_cmd.step);
+
+        const install_artifact = addBenchInstallStep(
+            b,
+            target,
+            optimize,
+            strip,
+            build_options_module,
+            feebee_module,
+            entry,
+            options,
+        );
+        const install_step = b.step(
+            b.fmt("install-{s}", .{entry.step_name}),
+            b.fmt("Install the {s} benchmark executable", .{entry.step_name}),
+        );
+        install_step.dependOn(&install_artifact.step);
+        bench_bins_step.dependOn(&install_artifact.step);
+    }
 }
 
 fn lucaModule(
@@ -331,4 +380,57 @@ fn createDemoExe(
         .name = entry.step_name,
         .root_module = exe_mod,
     });
+}
+
+fn addBenchInstallStep(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    strip: bool,
+    build_options_module: *std.Build.Module,
+    feebee_module: *std.Build.Module,
+    entry: RunEntry,
+    options: buildoptions.Options,
+) *std.Build.Step.InstallArtifact {
+    const basename = std.fs.path.basename(entry.source_path);
+    const binary_name = benchmarkBinaryName(
+        b,
+        basename[0 .. basename.len - ".zig".len],
+        options,
+    );
+    const exe_mod = b.createModule(.{
+        .root_source_file = b.path(entry.source_path),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "build_options", .module = build_options_module },
+            .{ .name = "feebee", .module = feebee_module },
+        },
+    });
+    const executable = b.addExecutable(.{
+        .name = binary_name,
+        .root_module = exe_mod,
+    });
+    return b.addInstallArtifact(executable, .{});
+}
+
+fn benchmarkBinaryName(
+    b: *std.Build,
+    base_name: []const u8,
+    options: buildoptions.Options,
+) []const u8 {
+    const precision = @tagName(options.precision);
+    const simd_tag = if (options.simd == .on) "simd" else "scalar";
+    const default_width = options.precision.defaultSimdVectorWidth();
+
+    if (options.simd_vector_width == 0 or
+        options.simd_vector_width == default_width)
+    {
+        return b.fmt("{s}_{s}_{s}", .{ base_name, precision, simd_tag });
+    }
+    return b.fmt(
+        "{s}_{s}_{s}_v{d}",
+        .{ base_name, precision, simd_tag, options.simd_vector_width },
+    );
 }
