@@ -31,6 +31,12 @@ Feebee is an experimental native Zig ray tracer for scientific camera simulation
 
 **Passing tests, completing a feature or finishing a plan does not authorise advancing stages.**
 
+Feebee has Python bindings under `src/feebee/python/` and
+`src/feebee/cython/`. Keep greenfield development in Zig while its API
+stabilises. Update the Python bindings only when explicitly instructed to do so.
+Expose user-facing Zig types and functions directly through `feebee.zig` and
+keep implementation modules internal.
+
 Use the actual build targets and options defined by the prototype. Do not assume Riley's build commands exist.
 
 ## 2. Documentation and codebase exploration

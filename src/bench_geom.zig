@@ -5,6 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const benchargs = @import("bench/benchargs.zig");
 const common = @import("bench/benchcommon.zig");
@@ -25,7 +26,7 @@ const DEFAULT_PIXELS_SIZE = [2]F{
 const DEFAULT_FOV_SCALE: F = 1.0;
 const DEFAULT_TEX_GREY_PATH = "texture/speckle_mono.bmp";
 const DEFAULT_TEX_RGB_PATH = "texture/speckle_rgb.bmp";
-const DEFAULT_ROT = feebee.Rotation.init(0, 0, 0);
+const DEFAULT_ROT = luca.Rotation.init(0, 0, 0);
 
 const mesh_types = [_]feebee.MeshType{
     .tri3,
@@ -99,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
         .bezier_subdivs = bench_args.bezier_subdivs,
     };
 
-    const texture_grey = try feebee.imageio.loadImage(
+    const texture_grey = try luca.imageio.loadImage(
         u8,
         1,
         outer_alloc,
@@ -109,7 +110,7 @@ pub fn main(init: std.process.Init) !void {
     );
     defer texture_grey.deinit(outer_alloc);
 
-    const texture_rgb = try feebee.imageio.loadImage(
+    const texture_rgb = try luca.imageio.loadImage(
         u8,
         3,
         outer_alloc,

@@ -11,8 +11,9 @@
 //! multifield func_multi & tex_multi, mixed camera formats, and gold comparisons.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 const support = @import("test_support.zig");
 
 const F = feebee.F;
@@ -145,13 +146,13 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
 
     // 2. Timed nodal direct vs pipe parity + frame clamping
     const nodes_num = prepared.sim_data.coords.mat.rows_num;
-    var timed_field = try feebee.Field.initAlloc(local_alloc, 3, nodes_num, 1);
+    var timed_field = try luca.Field.initAlloc(local_alloc, 3, nodes_num, 1);
     for (0..3) |ff| {
         for (0..nodes_num) |nn| {
             timed_field.array.set(&.{ ff, nn, 0 }, @as(F, @floatFromInt(ff + 1)) * 0.2);
         }
     }
-    const zero_disp = try feebee.Field.initAlloc(local_alloc, 4, nodes_num, 3);
+    const zero_disp = try luca.Field.initAlloc(local_alloc, 4, nodes_num, 3);
     @memset(zero_disp.array.slice, 0.0);
 
     const nodal_mono: feebee.ShaderMonoInput = .{ .nodal = .{
@@ -333,7 +334,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     const sum_gold_dir = try std.fmt.allocPrint(
         local_alloc,
         "{s}/shaderpipe_sum_quad4",
-        .{support.gold_basic_root},
+        .{support.basicGoldRoot()},
     );
     const sum_img = (try feebee.render(
         local_alloc,
@@ -346,10 +347,11 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     defer local_alloc.free(sum_img.slice);
 
     for ([_]usize{ 0, sum_img.dims[1] - 1 }) |ff| {
-        const gold_path = try support.findGoldPath(
+        const gold_path = try support.prepareBasicGold(
             local_alloc,
             io,
             sum_gold_dir,
+            &sum_img,
             0,
             ff,
             0,
@@ -386,9 +388,9 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     const ir_gold_dir = try std.fmt.allocPrint(
         local_alloc,
         "{s}/shaderpipe_ir_quad4",
-        .{support.gold_basic_root},
+        .{support.basicGoldRoot()},
     );
-    var temperature = try feebee.Field.initAlloc(local_alloc, 1, nodes_num, 1);
+    var temperature = try luca.Field.initAlloc(local_alloc, 1, nodes_num, 1);
     for (0..nodes_num) |nn| {
         temperature.array.set(&.{ 0, nn, 0 }, 290.0 + @as(F, @floatFromInt(nn)) * 5.0);
     }
@@ -397,7 +399,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
         .response = &.{ 0.0, 1.0, 1.0, 1.0, 0.0 },
     };
     const radiance = try response.prepareRadianceLookup(local_alloc, 280.0, 340.0, 0.25);
-    const speckle = try feebee.imageio.loadImage(
+    const speckle = try luca.imageio.loadImage(
         u8,
         1,
         local_alloc,
@@ -448,10 +450,11 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     defer local_alloc.free(ir_img.slice);
 
     for ([_]usize{ 0, ir_img.dims[1] - 1 }) |ff| {
-        const gold_path = try support.findGoldPath(
+        const gold_path = try support.prepareBasicGold(
             local_alloc,
             io,
             ir_gold_dir,
+            &ir_img,
             0,
             ff,
             0,

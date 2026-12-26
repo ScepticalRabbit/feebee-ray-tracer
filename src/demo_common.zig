@@ -5,6 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
 const feebee = @import("feebee");
 
 pub fn runExportedDemo(
@@ -15,7 +16,7 @@ pub fn runExportedDemo(
     save_opts: feebee.ImageSaveOpts,
     render_format: feebee.RenderFormat,
 ) !void {
-    var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, case_dir);
+    var loaded = try internals.benchio.loadBenchScene(outer_alloc, io, case_dir);
     defer loaded.deinit();
 
     const save_slice = [_]feebee.ImageSaveOpts{save_opts};

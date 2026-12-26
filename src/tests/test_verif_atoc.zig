@@ -9,8 +9,9 @@
 //! edge crossings, and A1/C material reprojection) using Feebee's `.ray_cast` mode.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 const fixture = @import("test_verif_render.zig");
 
 const Point = @Vector(2, f64);
@@ -142,10 +143,10 @@ fn lensInput(lens: Lens) !feebee.DistortParams {
         .mild_barrel, .pincushion, .barrel, .hook, .mixed => .{
             .brown_con = brown(lens),
         },
-        .poly => .{ .poly = try feebee.PolyMap.init(2, .displacement, &poly_coeffs) },
+        .poly => .{ .poly = try luca.PolyMap.init(2, .displacement, &poly_coeffs) },
         .combined => .{ .brown_con_poly = .{
             .brown_con = brown(lens),
-            .poly = try feebee.PolyMap.init(2, .displacement, &poly_coeffs),
+            .poly = try luca.PolyMap.init(2, .displacement, &poly_coeffs),
         } },
         .extended, .extended_combined => extended: {
             const base = brown(lens);
@@ -163,7 +164,7 @@ fn lensInput(lens: Lens) !feebee.DistortParams {
             }
             break :extended .{ .brown_con_ext_poly = .{
                 .brown_con_ext = model,
-                .poly = try feebee.PolyMap.init(2, .displacement, &poly_coeffs),
+                .poly = try luca.PolyMap.init(2, .displacement, &poly_coeffs),
             } };
         },
     };
@@ -217,7 +218,7 @@ pub fn runLens(allocator: std.mem.Allocator, io: std.Io) !void {
         try qualifyLens(lens);
         var cam = fixture.camera(.{ 1024, 1024 }, focal_px, .{ 512.0, 512.0 });
         cam.distort = try lensInput(lens);
-        const prepared = try feebee.cameraprojops.CameraPrepared.init(
+        const prepared = try luca.cameraprojops.CameraPrepared.init(
             arena.allocator(),
             cam.asLuca(),
         );
@@ -350,10 +351,10 @@ fn prepareMesh(
     }
     return .{
         .mesh_type = element,
-        .coords = feebee.Coords.init(coords, connect.len),
-        .connect = feebee.Connect.init(connect, 1, connect.len),
+        .coords = luca.Coords.init(coords, connect.len),
+        .connect = luca.Connect.init(connect, 1, connect.len),
         .disp = null,
-        .shaders = .{ .multifield_pipe = feebee.shaderops.identityMulti(
+        .shaders = .{ .multifield_pipe = luca.shaderops.identityMulti(
             3,
             .{ .func_multi = .{ .channels = &fixture.material_channels } },
             stages,
@@ -399,7 +400,7 @@ fn checkMaterialFamily(
     const focal: Point = @splat(focal_px);
     const principal = center - focal * view.offset;
     const cam = try makeCamera(.none, size, principal);
-    const prepared = try feebee.cameraprojops.CameraPrepared.init(alloc, cam.asLuca());
+    const prepared = try luca.cameraprojops.CameraPrepared.init(alloc, cam.asLuca());
     const triangle = element == .tri3 or element == .tri6;
     const points: [8]Point = if (triangle)
         .{

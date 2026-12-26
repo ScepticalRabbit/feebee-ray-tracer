@@ -8,8 +8,10 @@
 //! Shared `.ray_cast` verification helpers mirroring Riley's `test_verif_render.zig`.
 
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 
 pub const material_channels = [_]feebee.FuncChannel{
     .{
@@ -32,7 +34,7 @@ pub fn camera(size: [2]u32, focal_px: f64, principal: [2]f64) feebee.CameraInput
         .pixels_size = .{ 1.0, 1.0 },
         .pos_world = .{ .vec = .{ 0.0, 0.0, 0.0 } },
         .roi_cent_world = .{ .vec = .{ 0.0, 0.0, -1.0 } },
-        .rot_world = feebee.Rotation.init(0.0, 0.0, 0.0),
+        .rot_world = luca.Rotation.init(0.0, 0.0, 0.0),
         .focal_length = focal_px,
         .principal_point_px = principal,
         .mode = .{ .ray_cast = .{
@@ -46,7 +48,7 @@ pub fn parentNodes(comptime element: feebee.MeshType) [element.getNodesNum()][2]
     return if (element == .tri3)
         .{ .{ 0.0, 0.0 }, .{ 1.0, 0.0 }, .{ 0.0, 1.0 } }
     else
-        feebee.shapefun.parentNodeCoords(element.getNodesNum());
+        luca.shapefun.parentNodeCoords(element.getNodesNum());
 }
 
 pub fn render(
@@ -70,35 +72,35 @@ pub fn render(
 
 pub fn solveRayOnElem(
     comptime element: feebee.MeshType,
-    cam_prep: *const feebee.cameraprojops.CameraPrepared,
+    cam_prep: *const luca.cameraprojops.CameraPrepared,
     elem_coords: []const f64,
     ideal_x_px: f64,
     ideal_y_px: f64,
 ) ?[2]f64 {
     const cam_ray = cam_prep.rayFromIdealRasterPoint(ideal_x_px, ideal_y_px);
-    const prim_ray = feebee.ray.Ray{
+    const prim_ray = internals.ray.Ray{
         .origin = cam_ray.origin,
         .direction = cam_ray.dir,
     };
     const hit = switch (element) {
-        .tri3, .tri3opt => feebee.intersect.intersectTri3(prim_ray, elem_coords),
-        .quad4 => feebee.intersect.intersectQuad4(prim_ray, elem_coords),
-        .tri6 => feebee.intersect.intersectCurvedElem(
+        .tri3, .tri3opt => internals.intersect.intersectTri3(prim_ray, elem_coords),
+        .quad4 => internals.intersect.intersectQuad4(prim_ray, elem_coords),
+        .tri6 => internals.intersect.intersectCurvedElem(
             6,
             prim_ray,
-            feebee.intersect.buildRayProjectionBasis(prim_ray),
+            internals.intersect.buildRayProjectionBasis(prim_ray),
             elem_coords,
         ),
-        .quad8 => feebee.intersect.intersectCurvedElem(
+        .quad8 => internals.intersect.intersectCurvedElem(
             8,
             prim_ray,
-            feebee.intersect.buildRayProjectionBasis(prim_ray),
+            internals.intersect.buildRayProjectionBasis(prim_ray),
             elem_coords,
         ),
-        .quad9 => feebee.intersect.intersectCurvedElem(
+        .quad9 => internals.intersect.intersectCurvedElem(
             9,
             prim_ray,
-            feebee.intersect.buildRayProjectionBasis(prim_ray),
+            internals.intersect.buildRayProjectionBasis(prim_ray),
             elem_coords,
         ),
     };

@@ -12,6 +12,7 @@
 //! `.ray_cast` mode and intersection kernels.
 
 const std = @import("std");
+const internals = @import("feebee_internal");
 const feebee = @import("feebee");
 const support = @import("tests/test_support.zig");
 const solver = @import("tests/test_verif_solver.zig");
@@ -21,7 +22,7 @@ const fold_gate = @import("tests/test_verif_fold_gate.zig");
 const distort = @import("tests/test_verif_distortion.zig");
 
 comptime {
-    if (feebee.F != f64 or feebee.buildconfig.default_simd != .on) {
+    if (feebee.F != f64 or internals.buildconfig.default_simd != .on) {
         @compileError("test_verif.zig requires precision=f64 and simd=on");
     }
 }

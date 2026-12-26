@@ -10,6 +10,7 @@
 //! `fold_sweep_*.csv`) plus the bilinear `quad4` fold.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const fixture = @import("test_verif_render.zig");
 
@@ -25,8 +26,8 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    const geometries = try feebee.csvio.loadScalarCsv2D(alloc, io, geometry_path);
-    const probes = try feebee.csvio.loadScalarCsv2D(alloc, io, probes_path);
+    const geometries = try luca.csvio.loadScalarCsv2D(alloc, io, geometry_path);
+    const probes = try luca.csvio.loadScalarCsv2D(alloc, io, probes_path);
     try std.testing.expectEqualSlices(usize, &.{ 18, 31 }, geometries.dims);
     try std.testing.expectEqualSlices(usize, &.{ 18 * probes_per_case, 11 }, probes.dims);
 
@@ -140,8 +141,8 @@ fn runSweep(
     allocator: std.mem.Allocator,
     io: std.Io,
 ) !SweepCounts {
-    const geometries = try feebee.csvio.loadScalarCsv2D(data_alloc, io, sweep_geometry_path);
-    const probes = try feebee.csvio.loadScalarCsv2D(data_alloc, io, sweep_probes_path);
+    const geometries = try luca.csvio.loadScalarCsv2D(data_alloc, io, sweep_geometry_path);
+    const probes = try luca.csvio.loadScalarCsv2D(data_alloc, io, sweep_probes_path);
     var counts = SweepCounts{};
     var cursor: usize = 0;
 
@@ -187,7 +188,7 @@ fn checkCase(
     const coords = try alloc.dupe(f64, geometry[4..][0 .. 3 * node_count]);
     var connect: [node_count]usize = undefined;
     const parents = fixture.parentNodes(element);
-    var fields = try feebee.Field.initAlloc(alloc, 1, node_count, 4);
+    var fields = try luca.Field.initAlloc(alloc, 1, node_count, 4);
     for (parents, &connect, 0..) |parent, *node, ii| {
         node.* = ii;
         fields.array.set(&.{ 0, ii, 0 }, parent[0]);
@@ -198,10 +199,10 @@ fn checkCase(
     var stages: [1]feebee.ShaderPipeStageInput = undefined;
     const mesh: feebee.MeshInput = .{
         .mesh_type = element,
-        .coords = feebee.Coords.init(coords, node_count),
-        .connect = feebee.Connect.init(&connect, 1, node_count),
+        .coords = luca.Coords.init(coords, node_count),
+        .connect = luca.Connect.init(&connect, 1, node_count),
         .disp = null,
-        .shaders = .{ .multifield_pipe = feebee.shaderops.identityMulti(
+        .shaders = .{ .multifield_pipe = luca.shaderops.identityMulti(
             4,
             .{ .nodal = .{ .field = fields } },
             &stages,

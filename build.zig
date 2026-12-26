@@ -102,8 +102,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    const feebee_module = b.addModule("feebee", .{
-        .root_source_file = b.path("src/feebee/zig/feebee.zig"),
+    const internals = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/internals.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
@@ -112,7 +112,41 @@ pub fn build(b: *std.Build) void {
             .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
         },
     });
-    feebee_module.linkLibrary(tinybvh_lib);
+    internals.linkLibrary(tinybvh_lib);
+    const feebee_module = b.addModule("feebee", .{
+        .root_source_file = b.path("src/feebee/zig/feebee.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "feebee_internal", .module = internals }},
+    });
+
+    const abi_module = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/c_feebee.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .pic = true,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = internals },
+        },
+    });
+    const python_lib = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "c_feebee",
+        .root_module = abi_module,
+    });
+    python_lib.install_name = "@rpath/libc_feebee.dylib";
+    const python_install = b.addInstallArtifact(python_lib, .{
+        .dest_dir = .{ .override = .prefix },
+        .implib_dir = if (target.result.os.tag == .windows)
+            .{ .override = .prefix }
+        else
+            .disabled,
+    });
+    b.step("python-library", "Build Feebee's Python shared library")
+        .dependOn(&python_install.step);
 
     const tests = [_]TestEntry{
         .{
@@ -158,6 +192,24 @@ pub fn build(b: *std.Build) void {
         all_tests_step.dependOn(&test_run.step);
     }
 
+    const gen_basic_gold = createDemoExe(
+        b,
+        target,
+        optimize,
+        strip,
+        build_options_module,
+        feebee_module,
+        .{
+            .step_name = "gen-gold-basic",
+            .description = "Generate Feebee basic FIMG and TIFF references",
+            .source_path = "src/gen_gold_basic.zig",
+        },
+    );
+    const gen_basic_gold_run = b.addRunArtifact(gen_basic_gold);
+    gen_basic_gold_run.addPassthruArgs();
+    b.step("gen-gold-basic", "Generate Feebee basic FIMG and TIFF references")
+        .dependOn(&gen_basic_gold_run.step);
+
     const demos = [_]RunEntry{
         .{
             .step_name = "demo00-quickstart",
@@ -199,7 +251,17 @@ pub fn build(b: *std.Build) void {
             .description = "Run the stereo and thin-lens depth-of-field demo",
             .source_path = "src/demo07_dof_stereo.zig",
         },
+        .{
+            .step_name = "demo08-ray-cast",
+            .description = "Run the triangle ray-casting demo",
+            .source_path = "src/demo08_ray_cast.zig",
+        },
     };
+    const demo_work_dir = b.option(
+        []const u8,
+        "demo-work-dir",
+        "Set the working directory for Zig demos",
+    );
     const demos_check_step = b.step(
         "demos-check",
         "Compile all Zig demo executables without running them",
@@ -216,6 +278,7 @@ pub fn build(b: *std.Build) void {
         );
         demos_check_step.dependOn(&exe.step);
         const run_cmd = b.addRunArtifact(exe);
+        if (demo_work_dir) |cwd| run_cmd.setCwd(.{ .cwd_relative = cwd });
         const run_step = b.step(entry.step_name, entry.description);
         run_step.dependOn(&run_cmd.step);
     }
@@ -348,6 +411,8 @@ fn addTestRunStep(
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
             .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
         },
     });
     const test_exe = b.addTest(.{
@@ -374,6 +439,8 @@ fn createDemoExe(
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
             .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
         },
     });
     return b.addExecutable(.{
@@ -406,6 +473,8 @@ fn addBenchInstallStep(
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
             .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
         },
     });
     const executable = b.addExecutable(.{

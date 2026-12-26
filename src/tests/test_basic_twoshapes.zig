@@ -8,6 +8,7 @@
 //! Port of Riley's `test_basic_twoshapes.zig` using Feebee's `.ray_cast` mode.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const support = @import("test_support.zig");
 
@@ -56,11 +57,11 @@ fn convertU16TexToF(
 
 fn sliceFieldToSingleFrame(
     allocator: std.mem.Allocator,
-    field: feebee.Field,
-) !feebee.Field {
+    field: luca.Field,
+) !luca.Field {
     const node_n = field.getCoordN();
     const chan_n = field.getFieldsN();
-    var result = try feebee.Field.initAlloc(allocator, 1, node_n, chan_n);
+    var result = try luca.Field.initAlloc(allocator, 1, node_n, chan_n);
     for (0..node_n) |nn| {
         for (0..chan_n) |cc| {
             result.array.set(&.{ 0, nn, cc }, field.array.get(&.{ 0, nn, cc }));
@@ -71,12 +72,12 @@ fn sliceFieldToSingleFrame(
 
 fn buildRgbField(
     allocator: std.mem.Allocator,
-    temp: feebee.Field,
-    disp: feebee.Field,
-) !feebee.Field {
+    temp: luca.Field,
+    disp: luca.Field,
+) !luca.Field {
     const time_n = temp.getTimeN();
     const node_n = temp.getCoordN();
-    var field = try feebee.Field.initAlloc(allocator, time_n, node_n, 3);
+    var field = try luca.Field.initAlloc(allocator, time_n, node_n, 3);
     for (0..time_n) |tt| {
         for (0..node_n) |nn| {
             field.array.set(&.{ tt, nn, 0 }, temp.array.get(&.{ tt, nn, 0 }));
@@ -97,7 +98,7 @@ fn loadShapeMesh(
     texture_u8_rgb: feebee.TexDataFix(u8, 3),
     texture_u16_grey: feebee.TexDataFix(u16, 1),
     texture_f64_grey: feebee.TexDataFix(F, 1),
-) !feebee.meshtypes.MeshInput {
+) !luca.meshtypes.MeshInput {
     const elem_str = @tagName(mesh_type);
     const dir = try std.fmt.allocPrint(
         allocator,
@@ -112,7 +113,7 @@ fn loadShapeMesh(
         try std.fmt.allocPrint(allocator, "{s}disp_y.csv", .{dir}),
         try std.fmt.allocPrint(allocator, "{s}disp_z.csv", .{dir}),
     };
-    const sim = try feebee.meshio.loadSimData(
+    const sim = try luca.meshio.loadSimData(
         allocator,
         io,
         try std.fmt.allocPrint(allocator, "{s}coords.csv", .{dir}),
@@ -120,7 +121,7 @@ fn loadShapeMesh(
         temp_files,
         disp_files,
     );
-    const uvs = try feebee.uvio.loadUVMap(
+    const uvs = try luca.uvio.loadUVMap(
         allocator,
         io,
         try std.fmt.allocPrint(allocator, "{s}uvs.csv", .{dir}),
@@ -160,11 +161,11 @@ fn loadShapeMesh(
             else => unreachable,
         };
         const stages = try allocator.alloc(feebee.ShaderPipeStageInput, 1);
-        stages[0] = feebee.shaderops.stageSource(pipe_source);
+        stages[0] = luca.shaderops.stageSource(pipe_source);
         break :blk .{
             .rgb_pipe = .{
                 .stages = stages,
-                .resolver = .{ .identity = feebee.shaderpipe.identity_channels_3[0..3] },
+                .resolver = .{ .identity = luca.shaderpipe.identity_channels_3[0..3] },
             },
         };
     } else blk: {
@@ -273,7 +274,7 @@ fn runTwoShapesCase(
     defer arena.deinit();
     const local_alloc = arena.allocator();
 
-    const luca_meshes = try local_alloc.alloc(feebee.meshtypes.MeshInput, 2);
+    const luca_meshes = try local_alloc.alloc(luca.meshtypes.MeshInput, 2);
     luca_meshes[0] = try loadShapeMesh(
         local_alloc,
         io,
@@ -299,14 +300,14 @@ fn runTwoShapesCase(
 
     const cube_center = [3]F{ 0.0045, 0.0, -0.010 };
     const sphere_center = [3]F{ -0.0045, 0.0, 0.0 };
-    feebee.sceneops.centerMeshGroupAt(
+    luca.sceneops.centerMeshGroupAt(
         luca_meshes,
-        feebee.sceneops.meshGroupSingle(0),
+        luca.sceneops.meshGroupSingle(0),
         cube_center,
     );
-    feebee.sceneops.centerMeshGroupAt(
+    luca.sceneops.centerMeshGroupAt(
         luca_meshes,
-        feebee.sceneops.meshGroupSingle(1),
+        luca.sceneops.meshGroupSingle(1),
         sphere_center,
     );
 
@@ -326,13 +327,13 @@ fn runTwoShapesCase(
         .{ gold_dir_root, case_dir_name },
     );
 
-    const target = feebee.sceneops.boundsCenterOverMeshes(luca_meshes);
-    const rot = feebee.Rotation.init(
+    const target = luca.sceneops.boundsCenterOverMeshes(luca_meshes);
+    const rot = luca.Rotation.init(
         0,
         std.math.degreesToRadians(20.0),
         std.math.degreesToRadians(-20.0),
     );
-    const pos = feebee.cameraframeops.posFillFrameFromRotOverMeshesAndTarg(
+    const pos = luca.cameraframeops.posFillFrameFromRotOverMeshesAndTarg(
         luca_meshes,
         target,
         pixel_num_twoshapes,
@@ -376,10 +377,11 @@ fn runTwoShapesCase(
 
     for (0..frames_num) |ff| {
         for (0..channels_num) |ch| {
-            const gold_path = try support.findGoldPath(
+            const gold_path = try support.prepareBasicGold(
                 local_alloc,
                 io,
                 gold_dir,
+                &render_result,
                 0,
                 ff,
                 ch,
@@ -424,9 +426,9 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
         .save_strategy = .memory,
         .parallel = .{ .threads = 3 },
     };
-    const gold_dir_root = support.gold_basic_root;
+    const gold_dir_root = support.basicGoldRoot();
 
-    const texture_u8_grey = try feebee.imageio.loadImage(
+    const texture_u8_grey = try luca.imageio.loadImage(
         u8,
         1,
         allocator,
@@ -436,7 +438,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     );
     defer texture_u8_grey.deinit(allocator);
 
-    const texture_u8_rgb = try feebee.imageio.loadImage(
+    const texture_u8_rgb = try luca.imageio.loadImage(
         u8,
         3,
         allocator,
@@ -446,7 +448,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     );
     defer texture_u8_rgb.deinit(allocator);
 
-    const texture_u16_grey = try feebee.imageio.loadImage(
+    const texture_u16_grey = try luca.imageio.loadImage(
         u16,
         1,
         allocator,

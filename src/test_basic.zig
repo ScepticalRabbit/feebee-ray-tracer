@@ -7,7 +7,7 @@
 
 //! Entry point for `zig build test-basic`: replicates Riley's `test-basic` suite
 //! (`oneelem`, `twoshapes`, `featurezoo`, `shaderpipe`) using Feebee's `.ray_cast`
-//! mode and compares against Riley's `gold/basic` references.
+//! mode and compares against Feebee-specific basic regression renders.
 
 const std = @import("std");
 const support = @import("tests/test_support.zig");

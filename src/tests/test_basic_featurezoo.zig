@@ -10,6 +10,7 @@
 //! distortion, isotropic & anisotropic Gaussian PSF), mono & RGB, serial & threaded.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const support = @import("test_support.zig");
 
@@ -58,13 +59,13 @@ const ZooInput = union(enum) {
 
 fn sliceFieldToTwoFrames(
     allocator: std.mem.Allocator,
-    field: feebee.Field,
-) !feebee.Field {
+    field: luca.Field,
+) !luca.Field {
     const time_n = field.getTimeN();
     const node_n = field.getCoordN();
     const chan_n = field.getFieldsN();
     const last_t = if (time_n > 1) time_n - 1 else 0;
-    var result = try feebee.Field.initAlloc(allocator, 2, node_n, chan_n);
+    var result = try luca.Field.initAlloc(allocator, 2, node_n, chan_n);
     for (0..node_n) |nn| {
         for (0..chan_n) |cc| {
             result.array.set(&.{ 0, nn, cc }, field.array.get(&.{ 0, nn, cc }));
@@ -76,13 +77,13 @@ fn sliceFieldToTwoFrames(
 
 fn buildRgbFieldTwoFrames(
     allocator: std.mem.Allocator,
-    temp: feebee.Field,
-    disp: feebee.Field,
-) !feebee.Field {
+    temp: luca.Field,
+    disp: luca.Field,
+) !luca.Field {
     const node_n = temp.getCoordN();
     const last_temp = if (temp.getTimeN() > 1) temp.getTimeN() - 1 else 0;
     const last_disp = if (disp.getTimeN() > 1) disp.getTimeN() - 1 else 0;
-    var field = try feebee.Field.initAlloc(allocator, 2, node_n, 3);
+    var field = try luca.Field.initAlloc(allocator, 2, node_n, 3);
     for (0..node_n) |nn| {
         field.array.set(&.{ 0, nn, 0 }, temp.array.get(&.{ 0, nn, 0 }));
         field.array.set(&.{ 0, nn, 1 }, disp.array.get(&.{ 0, nn, 0 }));
@@ -103,7 +104,7 @@ fn loadZooMesh(
     case: ZooCase,
     case_index: usize,
     texture: feebee.TexDataFix(T, C),
-) !feebee.meshtypes.MeshInput {
+) !luca.meshtypes.MeshInput {
     const dir = try std.fmt.allocPrint(
         allocator,
         "data/shapes/{s}/{s}/",
@@ -117,7 +118,7 @@ fn loadZooMesh(
         try std.fmt.allocPrint(allocator, "{s}disp_y.csv", .{dir}),
         try std.fmt.allocPrint(allocator, "{s}disp_z.csv", .{dir}),
     };
-    const sim = try feebee.meshio.loadSimData(
+    const sim = try luca.meshio.loadSimData(
         allocator,
         io,
         try std.fmt.allocPrint(allocator, "{s}coords.csv", .{dir}),
@@ -125,7 +126,7 @@ fn loadZooMesh(
         temp_files,
         disp_files,
     );
-    const uvs = try feebee.uvio.loadUVMap(
+    const uvs = try luca.uvio.loadUVMap(
         allocator,
         io,
         try std.fmt.allocPrint(allocator, "{s}uvs.csv", .{dir}),
@@ -142,7 +143,7 @@ fn loadZooMesh(
         else => .avg,
     };
 
-    const gain = feebee.imageops.getScaleMax(bits);
+    const gain = luca.imageops.getScaleMax(bits);
     const shaders: feebee.MeshShaderSetInput = if (C == 3) blk: {
         const pipe_source: feebee.PipeSourceInput = switch (case_index) {
             0, 2 => .{ .tex_rgb_u8 = .{
@@ -180,11 +181,11 @@ fn loadZooMesh(
             else => unreachable,
         };
         const stages = try allocator.alloc(feebee.ShaderPipeStageInput, 1);
-        stages[0] = feebee.shaderops.stageSource(pipe_source);
+        stages[0] = luca.shaderops.stageSource(pipe_source);
         break :blk .{
             .rgb_pipe = .{
                 .stages = stages,
-                .resolver = .{ .identity = feebee.shaderpipe.identity_channels_3[0..3] },
+                .resolver = .{ .identity = luca.shaderpipe.identity_channels_3[0..3] },
             },
         };
     } else blk: {
@@ -243,8 +244,8 @@ fn buildZooScene(
     allocator: std.mem.Allocator,
     io: std.Io,
     texture: feebee.TexDataFix(T, C),
-) ![]feebee.meshtypes.MeshInput {
-    const meshes = try allocator.alloc(feebee.meshtypes.MeshInput, zoo_cases.len);
+) ![]luca.meshtypes.MeshInput {
+    const meshes = try allocator.alloc(luca.meshtypes.MeshInput, zoo_cases.len);
     for (zoo_cases, 0..) |case, ii| {
         meshes[ii] = try loadZooMesh(T, C, bits, allocator, io, case, ii, texture);
     }
@@ -256,9 +257,9 @@ fn buildZooScene(
         plate.coords.mat.set(nn, 1, xx);
     }
     for (0..zoo_cases.len) |ii| {
-        feebee.sceneops.centerMeshGroupAt(
+        luca.sceneops.centerMeshGroupAt(
             meshes,
-            feebee.sceneops.meshGroupSingle(ii),
+            luca.sceneops.meshGroupSingle(ii),
             mesh_centers[ii],
         );
     }
@@ -266,18 +267,18 @@ fn buildZooScene(
 }
 
 fn makeZooCamera(
-    meshes: []feebee.meshtypes.MeshInput,
+    meshes: []luca.meshtypes.MeshInput,
     pixels_num: [2]u32,
-    rot: feebee.Rotation,
+    rot: luca.Rotation,
     sub_sample: u32,
     distort: feebee.DistortParams,
     psf: feebee.PointSpreadFunc,
 ) feebee.CameraInput {
-    const target = feebee.sceneops.boundsCenterOverMeshes(meshes);
+    const target = luca.sceneops.boundsCenterOverMeshes(meshes);
     return .{
         .pixels_num = pixels_num,
         .pixels_size = pixel_size_zoo,
-        .pos_world = feebee.cameraframeops.posFillFrameFromRotOverMeshesAndTarg(
+        .pos_world = luca.cameraframeops.posFillFrameFromRotOverMeshesAndTarg(
             meshes,
             target,
             pixels_num,
@@ -298,7 +299,7 @@ fn makeZooCamera(
     };
 }
 
-fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInput {
+fn buildAllZooCameras(meshes: []luca.meshtypes.MeshInput) [6]feebee.CameraInput {
     const deg = std.math.degreesToRadians;
     const brown: feebee.DistortParams = .{ .brown_con = .{
         .k1 = -0.12,
@@ -314,7 +315,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 400, 250 },
-            feebee.Rotation.init(0, 0, 0),
+            luca.Rotation.init(0, 0, 0),
             1,
             .none,
             .{ .pixel_box = .{} },
@@ -322,7 +323,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 400, 250 },
-            feebee.Rotation.init(0, deg(25.0), 0),
+            luca.Rotation.init(0, deg(25.0), 0),
             2,
             brown,
             .{ .pixel_box = .{} },
@@ -330,7 +331,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 250, 400 },
-            feebee.Rotation.init(0, deg(-28.0), 0),
+            luca.Rotation.init(0, deg(-28.0), 0),
             2,
             .none,
             gaussian,
@@ -338,7 +339,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 400, 250 },
-            feebee.Rotation.init(deg(90.0), deg(25.0), 0),
+            luca.Rotation.init(deg(90.0), deg(25.0), 0),
             2,
             brown,
             gaussian,
@@ -346,7 +347,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 400, 250 },
-            feebee.Rotation.init(deg(18.0), deg(38.0), deg(26.0)),
+            luca.Rotation.init(deg(18.0), deg(38.0), deg(26.0)),
             2,
             .none,
             .{ .anisotropic_gaussian = .{
@@ -359,7 +360,7 @@ fn buildAllZooCameras(meshes: []feebee.meshtypes.MeshInput) [6]feebee.CameraInpu
         makeZooCamera(
             meshes,
             .{ 400, 250 },
-            feebee.Rotation.init(deg(-90.0), deg(-20.0), deg(5.0)),
+            luca.Rotation.init(deg(-90.0), deg(-20.0), deg(5.0)),
             2,
             brown,
             .{ .pixel_box = .{} },
@@ -434,10 +435,11 @@ fn runZooCase(
     for (0..cameras_num) |cc| {
         for (0..frames_num) |ff| {
             for (0..channels_num) |ch| {
-                const gold_path = try support.findGoldPath(
+                const gold_path = try support.prepareBasicGold(
                     local_alloc,
                     io,
                     gold_dir,
+                    &render_result,
                     cc,
                     ff,
                     ch,
@@ -479,8 +481,8 @@ fn runZooCase(
 }
 
 pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
-    const gold_dir_root = support.gold_basic_root;
-    const texture_grey = try feebee.imageio.loadImage(
+    const gold_dir_root = support.basicGoldRoot();
+    const texture_grey = try luca.imageio.loadImage(
         u8,
         1,
         allocator,
@@ -490,7 +492,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     );
     defer texture_grey.deinit(allocator);
 
-    const texture_rgb = try feebee.imageio.loadImage(
+    const texture_rgb = try luca.imageio.loadImage(
         u8,
         3,
         allocator,

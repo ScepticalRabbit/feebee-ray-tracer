@@ -9,6 +9,7 @@
 //! `test_verif_distortion_oracle.zig` against `gold/verif/distortion_oracle_*.csv`.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const support = @import("test_support.zig");
 
@@ -20,18 +21,18 @@ const points_cols_num: usize = 8;
 const brown_start: usize = 4;
 const coeffs_start: usize = 18;
 
-fn buildPoly(row: []const F) !feebee.PolyMap {
+fn buildPoly(row: []const F) !luca.PolyMap {
     const degree: u8 = @intFromFloat(row[2]);
     const mode: feebee.PolyMode = switch (@as(u8, @intFromFloat(row[3]))) {
         0 => .coordinate,
         1 => .displacement,
         else => return error.InvalidPolyMode,
     };
-    if (degree < 1 or degree > feebee.cameramodels.POLY_MAX_DEGREE) {
+    if (degree < 1 or degree > luca.cameramodels.POLY_MAX_DEGREE) {
         return error.InvalidPolyDegree;
     }
-    const term_count = feebee.cameramodels.polyTermCount(degree);
-    return feebee.PolyMap.init(degree, mode, row[coeffs_start..][0 .. 2 * term_count]);
+    const term_count = luca.cameramodels.polyTermCount(degree);
+    return luca.PolyMap.init(degree, mode, row[coeffs_start..][0 .. 2 * term_count]);
 }
 
 fn buildBrown(row: []const F) feebee.BrownConParams {
@@ -63,7 +64,7 @@ fn buildBrownExt(row: []const F) feebee.BrownConExtParams {
     };
 }
 
-fn buildModel(row: []const F) !feebee.DistortModel {
+fn buildModel(row: []const F) !luca.DistortModel {
     const model_tag: u8 = @intFromFloat(row[1]);
     const params: feebee.DistortParams = switch (model_tag) {
         0 => .none,
@@ -80,7 +81,7 @@ fn buildModel(row: []const F) !feebee.DistortModel {
         } },
         else => return error.InvalidOracleModel,
     };
-    return feebee.DistortModel.init(params);
+    return luca.DistortModel.init(params);
 }
 
 pub fn runRoundtrip(allocator: std.mem.Allocator, io: std.Io) !void {
@@ -113,23 +114,23 @@ pub fn runRoundtrip(allocator: std.mem.Allocator, io: std.Io) !void {
             .s1 = 0.005,
             .s3 = -0.004,
         } },
-        .{ .poly = try feebee.PolyMap.init(2, .displacement, &poly_c) },
+        .{ .poly = try luca.PolyMap.init(2, .displacement, &poly_c) },
         .{ .brown_con_poly = .{
             .brown_con = .{ .k1 = -0.15, .k2 = 0.04, .p1 = 0.001, .p2 = -0.001 },
-            .poly = try feebee.PolyMap.init(2, .displacement, &poly_c),
+            .poly = try luca.PolyMap.init(2, .displacement, &poly_c),
         } },
     };
 
     for (models) |distort_params| {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
-        const cam_prep = try feebee.cameraprojops.CameraPrepared.init(
+        const cam_prep = try luca.cameraprojops.CameraPrepared.init(
             arena.allocator(),
             .{
                 .pixels_num = .{ 800, 500 },
                 .pixels_size = .{ 5.3e-6, 5.3e-6 },
                 .pos_world = .{ .vec = .{ 0.0, 0.0, 0.2 } },
-                .rot_world = feebee.Rotation.init(0.0, 0.0, 0.0),
+                .rot_world = luca.Rotation.init(0.0, 0.0, 0.0),
                 .roi_cent_world = .{ .vec = .{ 0.0, 0.0, 0.0 } },
                 .focal_length = 5.0e-2,
                 .sub_sample = 1,
@@ -142,7 +143,7 @@ pub fn runRoundtrip(allocator: std.mem.Allocator, io: std.Io) !void {
         for (points) |pt| {
             const xn = (pt[0] - offsets.x_off) / focal_px.fx;
             const yn = (pt[1] - offsets.y_off) / focal_px.fy;
-            const dist_n = feebee.cameramodels.fordDistortModelScal(
+            const dist_n = luca.cameramodels.fordDistortModelScal(
                 cam_prep.distort,
                 xn,
                 yn,
@@ -161,8 +162,8 @@ pub fn runOracle(allocator: std.mem.Allocator, io: std.Io) !void {
     defer arena.deinit();
     const local_alloc = arena.allocator();
 
-    const cases = try feebee.csvio.loadScalarCsv2D(local_alloc, io, cases_path);
-    const points = try feebee.csvio.loadScalarCsv2D(local_alloc, io, points_path);
+    const cases = try luca.csvio.loadScalarCsv2D(local_alloc, io, cases_path);
+    const points = try luca.csvio.loadScalarCsv2D(local_alloc, io, points_path);
     const tol = support.distort_oracle_tol;
 
     for (0..points.dims[0]) |rr| {
@@ -171,7 +172,7 @@ pub fn runOracle(allocator: std.mem.Allocator, io: std.Io) !void {
         const case_row = cases.slice[case_id * case_cols_num ..][0..case_cols_num];
         const model = try buildModel(case_row);
 
-        const actual_obs = feebee.cameramodels.fordDistortModelScal(
+        const actual_obs = luca.cameramodels.fordDistortModelScal(
             model,
             pt_row[2],
             pt_row[3],
@@ -179,7 +180,7 @@ pub fn runOracle(allocator: std.mem.Allocator, io: std.Io) !void {
         try std.testing.expectApproxEqAbs(pt_row[4], actual_obs.x, tol.ford_abs_norm);
         try std.testing.expectApproxEqAbs(pt_row[5], actual_obs.y, tol.ford_abs_norm);
 
-        const rec = try feebee.cameramodels.invDistortModelScal(
+        const rec = try luca.cameramodels.invDistortModelScal(
             model,
             pt_row[4],
             pt_row[5],

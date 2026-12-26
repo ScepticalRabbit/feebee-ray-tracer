@@ -101,10 +101,11 @@ fn runOneElemCase(
         if (!support.isValidOneElemFrame(case_name, mesh_type, ff)) {
             continue;
         }
-        const gold_path = try support.findGoldPath(
+        const gold_path = try support.prepareBasicGold(
             local_alloc,
             io,
             gold_dir,
+            &render_result,
             0,
             ff,
             0,
@@ -148,7 +149,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
         .save_strategy = .memory,
         .parallel = .{ .threads = 3 },
     };
-    const gold_dir_root = support.gold_basic_root;
+    const gold_dir_root = support.basicGoldRoot();
     const data_dir_root = "data/edge";
 
     const midside_mesh_types = [_]feebee.MeshType{ .tri6, .quad8, .quad9 };

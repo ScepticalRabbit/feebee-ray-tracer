@@ -5,6 +5,8 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const F = feebee.F;
 
@@ -35,9 +37,9 @@ pub fn main(init: std.process.Init) !void {
     const repeats = try std.fmt.parseInt(usize, repeats_str, 10);
     const warmups = try std.fmt.parseInt(usize, warmup_str, 10);
     const threads = try std.fmt.parseInt(u16, threads_str, 10);
-    const workers = feebee.scalingpolicy.availableThreadBudget(.{ .threads = threads });
+    const workers = internals.scalingpolicy.availableThreadBudget(.{ .threads = threads });
 
-    var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, case_dir);
+    var loaded = try internals.benchio.loadBenchScene(outer_alloc, io, case_dir);
     defer loaded.deinit();
 
     var config = loaded.config;
@@ -49,14 +51,14 @@ pub fn main(init: std.process.Init) !void {
         loaded.meshes,
         config,
     );
-    var batch = try feebee.imageops.initImageBatchArray(outer_alloc, dims);
+    var batch = try luca.imageops.initImageBatchArray(outer_alloc, dims);
     defer {
         outer_alloc.free(batch.slice);
         batch.deinit(outer_alloc);
     }
 
     const total_pairs = loaded.frame_count * loaded.cameras.len;
-    const caps = try outer_alloc.alloc(feebee.FrameBenchCapture, total_pairs);
+    const caps = try outer_alloc.alloc(internals.types.FrameBenchCapture, total_pairs);
     defer outer_alloc.free(caps);
 
     for (0..warmups) |_| {
@@ -80,8 +82,8 @@ pub fn main(init: std.process.Init) !void {
 
     var primary_rays: u64 = 0;
     for (0..repeats) |rr| {
-        var e2e = feebee.EndToEndTimes{};
-        try feebee.renderAdvancedInto(
+        var e2e = internals.types.EndToEndTimes{};
+        try internals.render_mod.renderAdvancedInto(
             outer_alloc,
             io,
             loaded.cameras,

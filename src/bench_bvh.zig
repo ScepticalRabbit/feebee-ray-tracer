@@ -6,6 +6,8 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const F = feebee.F;
 const Timestamp = std.Io.Clock.Timestamp;
@@ -178,9 +180,9 @@ fn buildPlateCamera(bench_args: BenchArgs) !feebee.CameraInput {
     return .{
         .pixels_num = .{ bench_args.width, bench_args.height },
         .pixels_size = .{ px_dx, px_dy },
-        .pos_world = feebee.lagomath.initVec3(F, plate_width * 0.5, plate_height * 0.5, 20.0),
-        .rot_world = feebee.Rotation.init(0.0, 0.0, 0.0),
-        .roi_cent_world = feebee.lagomath.initVec3(
+        .pos_world = luca.lagomath.initVec3(F, plate_width * 0.5, plate_height * 0.5, 20.0),
+        .rot_world = luca.Rotation.init(0.0, 0.0, 0.0),
+        .roi_cent_world = luca.lagomath.initVec3(
             F,
             plate_width * 0.5,
             plate_height * 0.5,
@@ -203,11 +205,11 @@ fn buildSphereCamera(bench_args: BenchArgs) !feebee.CameraInput {
             },
         },
     };
-    return feebee.benchio.cameraFromView(
+    return internals.benchio.cameraFromView(
         bench_args.width,
         bench_args.height,
-        feebee.lagomath.initVec3(F, 0.0, 0.0, 0.0),
-        feebee.lagomath.initVec3(F, 0.0, 0.0, 5.0),
+        luca.lagomath.initVec3(F, 0.0, 0.0, 0.0),
+        luca.lagomath.initVec3(F, 0.0, 0.0, 5.0),
         30.0,
         0.0,
         0.0,
@@ -235,7 +237,7 @@ fn runGeomCase(
         .{ spec.name, bench_args.suffix },
     );
 
-    var sim = try feebee.meshio.loadSimData(
+    var sim = try luca.meshio.loadSimData(
         outer_alloc,
         io,
         coords_path,
@@ -249,7 +251,7 @@ fn runGeomCase(
     const nodes_per_elem = spec.elem_type.getNodesNum();
     std.debug.assert(sim.connect.getNodesPerElem() == nodes_per_elem);
 
-    var elem_field = try feebee.Field.initAlloc(outer_alloc, 1, elem_count, 1);
+    var elem_field = try luca.Field.initAlloc(outer_alloc, 1, elem_count, 1);
     defer elem_field.deinit(outer_alloc);
 
     const is_sphere = std.mem.startsWith(u8, bench_args.suffix, "sphere");
@@ -290,7 +292,7 @@ fn runGeomCase(
     };
     const cameras = [_]feebee.CameraInput{camera};
 
-    const workers = feebee.scalingpolicy.availableThreadBudget(.{
+    const workers = internals.scalingpolicy.availableThreadBudget(.{
         .threads = bench_args.threads,
     });
     const config = feebee.RenderConfig{
@@ -299,7 +301,7 @@ fn runGeomCase(
     };
 
     const dims = try feebee.calcAllFramesImageDims(&cameras, &meshes, config);
-    var batch = try feebee.imageops.initImageBatchArray(outer_alloc, dims);
+    var batch = try luca.imageops.initImageBatchArray(outer_alloc, dims);
     defer {
         outer_alloc.free(batch.slice);
         batch.deinit(outer_alloc);
@@ -318,10 +320,10 @@ fn runGeomCase(
 
     var bvh_nodes: usize = 0;
     var total_rays_u64: u64 = 0;
-    var caps = [_]feebee.FrameBenchCapture{.{}};
+    var caps = [_]internals.types.FrameBenchCapture{.{}};
     for (0..bench_args.repeats) |rr| {
-        var e2e = feebee.EndToEndTimes{};
-        try feebee.renderAdvancedInto(
+        var e2e = internals.types.EndToEndTimes{};
+        try internals.render_mod.renderAdvancedInto(
             outer_alloc,
             io,
             &cameras,
@@ -428,10 +430,10 @@ fn runBvhCrossover(
     threads: u16,
     repeats: usize,
 ) !void {
-    const workers = feebee.scalingpolicy.availableThreadBudget(.{
+    const workers = internals.scalingpolicy.availableThreadBudget(.{
         .threads = threads,
     });
-    var pool = feebee.scalingpolicy.ManagedThreadPool.init(outer_alloc, workers);
+    var pool = internals.scalingpolicy.ManagedThreadPool.init(outer_alloc, workers);
     defer pool.deinit();
     var exec = pool.executor();
 
@@ -451,9 +453,9 @@ fn runBvhCrossover(
     for (grid_dims) |grid_n| {
         const elem_count = grid_n * grid_n * 2;
         const node_count = (grid_n + 1) * (grid_n + 1);
-        var coords = try feebee.Coords.initAlloc(outer_alloc, node_count);
+        var coords = try luca.Coords.initAlloc(outer_alloc, node_count);
         defer coords.deinit(outer_alloc);
-        var connect = try feebee.Connect.initAlloc(outer_alloc, elem_count, 3);
+        var connect = try luca.Connect.initAlloc(outer_alloc, elem_count, 3);
         defer connect.deinit(outer_alloc);
 
         const step_x: F = plate_width / @as(F, @floatFromInt(grid_n));
@@ -484,7 +486,7 @@ fn runBvhCrossover(
             }
         }
 
-        const static_meshes = [_]feebee.sceneprep.MeshStatic{.{
+        const static_meshes = [_]internals.sceneprep.MeshStatic{.{
             .mesh_type = .tri3,
             .normal_type = .none,
             .material = .unlit,
@@ -498,7 +500,7 @@ fn runBvhCrossover(
         var frame_arena = std.heap.ArenaAllocator.init(outer_alloc);
         defer frame_arena.deinit();
 
-        var warm = try feebee.accel.buildAccelerationStructuresWithThreshold(
+        var warm = try internals.accel.buildAccelerationStructuresWithThreshold(
             outer_alloc,
             frame_arena.allocator(),
             &exec,
@@ -511,7 +513,7 @@ fn runBvhCrossover(
         for (0..repeats) |rr| {
             _ = frame_arena.reset(.retain_capacity);
             const t0 = Timestamp.now(io, .awake);
-            var tlas_s = try feebee.accel.buildAccelerationStructures(
+            var tlas_s = try internals.accel.buildAccelerationStructures(
                 outer_alloc,
                 frame_arena.allocator(),
                 &static_meshes,
@@ -523,7 +525,7 @@ fn runBvhCrossover(
 
             _ = frame_arena.reset(.retain_capacity);
             const t2 = Timestamp.now(io, .awake);
-            var tlas_p = try feebee.accel.buildAccelerationStructuresWithThreshold(
+            var tlas_p = try internals.accel.buildAccelerationStructuresWithThreshold(
                 outer_alloc,
                 frame_arena.allocator(),
                 &exec,

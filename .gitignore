@@ -310,3 +310,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+/src/feebee/cython/feebee.c
+
+# Track Feebee's numerical basic gold. TIFF previews stay local.
+!gold/basic_feebee/
+!gold/basic_feebee/**/
+!gold/basic_feebee/**/*.fimg

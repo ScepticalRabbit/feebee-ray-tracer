@@ -5,9 +5,11 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const F = feebee.F;
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 
 const default_fails_root = "fails";
 
@@ -35,7 +37,7 @@ fn savePlanarTiff(
         }
     }
     if (channels == 1) {
-        try feebee.imageio.saveImage(
+        try luca.imageio.saveImage(
             io,
             out_dir,
             base_name,
@@ -52,7 +54,7 @@ fn savePlanarTiff(
                 "{s}_ch{d}",
                 .{ base_name, ch },
             );
-            try feebee.imageio.saveImage(
+            try luca.imageio.saveImage(
                 io,
                 out_dir,
                 ch_name,
@@ -78,7 +80,7 @@ fn saveFailureComparison(
     channels: usize,
 ) !void {
     const prec_str = if (F == f32) "f32" else "f64";
-    const simd_str = if (feebee.buildconfig.default_simd == .on) "simdon" else "simdoff";
+    const simd_str = if (internals.buildconfig.default_simd == .on) "simdon" else "simdoff";
     const dir_path = try std.fmt.allocPrint(
         alloc,
         "{s}/{s}_{s}_{s}",
@@ -151,7 +153,7 @@ fn checkCaseParity(
     const local_alloc = local_arena.allocator();
 
     const data_dir = try std.fmt.allocPrint(local_alloc, "data/fast/{s}", .{case_name});
-    var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, data_dir);
+    var loaded = try internals.benchio.loadBenchScene(outer_alloc, io, data_dir);
     defer loaded.deinit();
 
     var batch = (try feebee.render(
@@ -179,10 +181,10 @@ fn checkCaseParity(
                 "gold/fast/{s}/frame_{d}_cam_{d}.fimg",
                 .{ case_name, ff, cc },
             );
-            var gold = try feebee.benchio.loadLegacyFIMG(outer_alloc, io, gold_path);
+            var gold = try internals.benchio.loadLegacyFIMG(outer_alloc, io, gold_path);
             defer gold.deinit(outer_alloc);
 
-            const actual = try feebee.benchio.extractInterleavedFrame(
+            const actual = try internals.benchio.extractInterleavedFrame(
                 outer_alloc,
                 &batch,
                 cc,

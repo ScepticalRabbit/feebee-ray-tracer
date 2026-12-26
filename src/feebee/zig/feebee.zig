@@ -7,63 +7,16 @@
 
 //! Public Zig API for the Feebee ray tracer.
 
-const luca = @import("luca");
+const internals = @import("feebee_internal");
+const luca = internals.luca;
+const types = internals.types;
+const render_mod = internals.render_mod;
 
-pub const buildconfig = @import("buildconfig.zig");
 pub const F = luca.F;
-pub const Vec2F = luca.Vec2F;
 pub const Vec3F = luca.Vec3F;
-pub const Mat22F = luca.Mat22F;
-pub const Mat33F = luca.Mat33F;
-pub const Mat44F = luca.Mat44F;
-
-pub const lagomath = luca.lagomath;
-
-// Re-exported Luca modules
-pub const meshtypes = luca.meshtypes;
-pub const fieldtypes = luca.fieldtypes;
-pub const shapefun = luca.shapefun;
-pub const normals = luca.normals;
-pub const sobol = luca.sobol;
-pub const cameratypes = luca.cameratypes;
-pub const cameraframeops = luca.cameraframeops;
-pub const cameraio = luca.cameraio;
-pub const cameramodels = luca.cameramodels;
-pub const cameraprojops = luca.cameraprojops;
-pub const texturetypes = luca.texturetypes;
-pub const textureops = luca.textureops;
-pub const speckleconfig = luca.speckleconfig;
-pub const speckleparams = luca.speckleparams;
-pub const shadertypes = luca.shadertypes;
-pub const shaderops = luca.shaderops;
-pub const shadereval = luca.shadereval;
-pub const shaderfunc = luca.shaderfunc;
-pub const shaderpipe = luca.shaderpipe;
-pub const sceneops = luca.sceneops;
-pub const imageops = luca.imageops;
-pub const imageio = luca.imageio;
-pub const csvio = luca.csvio;
-pub const meshio = luca.meshio;
-pub const uvio = luca.uvio;
-pub const rotation = luca.rotation;
-pub const parachunkexec = luca.parachunkexec;
-
-// Native Feebee modules
-pub const ray = @import("ray.zig");
-pub const raycommon = @import("raycommon.zig");
-pub const raycast = @import("raycast.zig");
-pub const raytrace = @import("raytrace.zig");
-pub const types = @import("types.zig");
-pub const sceneprep = @import("sceneprep.zig");
-pub const bvh = @import("bvh.zig");
-pub const tinycurvebvh = @import("tinycurvebvh.zig");
-pub const tinybvh = @import("tinybvh.zig");
-pub const accel = @import("accel.zig");
-pub const intersect = @import("intersect.zig");
-pub const materials = @import("materials.zig");
-pub const scalingpolicy = @import("scalingpolicy.zig");
-pub const render_mod = @import("render.zig");
-pub const benchio = @import("benchio.zig");
+pub const initVec3 = luca.lagomath.initVec3;
+pub const identityRGB = luca.shaderops.identityRGB;
+pub const cameraFromView = internals.benchio.cameraFromView;
 
 // Shared Luca top-level types
 pub const MeshType = luca.MeshType;
@@ -73,17 +26,9 @@ pub const Connect = luca.Connect;
 pub const Field = luca.Field;
 pub const UVMap = luca.UVMap;
 pub const Rotation = luca.Rotation;
-pub const SimDataFiles = luca.SimDataFiles;
-pub const SimData = luca.SimData;
-pub const SobolSampler = luca.SobolSampler;
 
 pub const CameraCoordSys = luca.CameraCoordSys;
 pub const SubPixelCenterMap = luca.SubPixelCenterMap;
-pub const FOVScaling = luca.FOVScaling;
-pub const FrameFitMode = luca.FrameFitMode;
-pub const OrbitCam = luca.OrbitCam;
-pub const StereoPairPosRot = luca.StereoPairPosRot;
-pub const CameraPlaneMetrics = luca.CameraPlaneMetrics;
 pub const BrownConParams = luca.BrownConParams;
 pub const BrownConExtParams = luca.BrownConExtParams;
 pub const BrownConPoly = luca.BrownConPoly;
@@ -136,9 +81,6 @@ pub const ScaleStrategy = luca.ScaleStrategy;
 pub const ImageFormat = luca.ImageFormat;
 pub const ImageSaveOpts = luca.ImageSaveOpts;
 pub const CodePacking = luca.CodePacking;
-pub const LoadedCamera = luca.LoadedCamera;
-pub const LoadedStereoPair = luca.LoadedStereoPair;
-pub const max_channels = luca.max_channels;
 
 // Feebee-specific types & entry points
 pub const ObjectType = types.ObjectType;
@@ -148,8 +90,6 @@ pub const HighOrdAabbStrat = types.HighOrdAabbStrat;
 pub const BvhConfig = types.BvhConfig;
 pub const BezierConfig = types.BezierConfig;
 pub const MeshBvh = types.MeshBvh;
-pub const ResolvedMeshBvh = types.ResolvedMeshBvh;
-pub const resolveMeshBvh = types.resolveMeshBvh;
 pub const MeshInput = types.MeshInput;
 pub const ThinLensOpts = types.ThinLensOpts;
 pub const RayCastOpts = types.RayCastOpts;
@@ -159,12 +99,8 @@ pub const CameraInput = types.CameraInput;
 pub const SaveStrategy = types.SaveStrategy;
 pub const RenderConfig = types.RenderConfig;
 pub const ParallelConfig = types.ParallelConfig;
-pub const FrameBenchCapture = types.FrameBenchCapture;
-pub const EndToEndTimes = types.EndToEndTimes;
-pub const RenderAdvancedOptions = types.RenderAdvancedOptions;
 
+pub const initImageBatchArray = luca.imageops.initImageBatchArray;
 pub const calcAllFramesImageDims = render_mod.calcAllFramesImageDims;
 pub const render = render_mod.render;
 pub const renderInto = render_mod.renderInto;
-pub const renderAdvanced = render_mod.renderAdvanced;
-pub const renderAdvancedInto = render_mod.renderAdvancedInto;

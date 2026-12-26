@@ -36,3 +36,37 @@ dev = [
 bench = [
   "bpy>=5.0.0; python_version < '3.14'",
 ]
+
+[build-system]
+requires = ["setuptools>=61", "wheel", "Cython>=3.0", "numpy>=2.0", "lagobind"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["feebee", "feebee.*"]
+namespaces = false
+
+[tool.lagobind]
+zig-abi-file = "src/feebee/zig/c_feebee.zig"
+header-out = "src/feebee/cython/feebee.h"
+pxd-out = "src/feebee/cython/feebee.pxd"
+header-guard = "FEEBEE_H"
+header-include = "feebee.h"
+constant-prefix = "FEEBEE_"
+type-prefix = "C"
+zig-build-step = "python-library"
+lib-name = "c_feebee"
+link-mode = "dynamic"
+optimize = "ReleaseFast"
+strip = true
+package-lib-dir = "src/feebee/cython"
+forks-env-var = "FEEBEE_ZIG_FORKS"
+
+[[tool.lagobind.extensions]]
+name = "feebee.cython.feebee"
+sources = ["src/feebee/cython/feebee.py"]
+include-dirs = ["src/feebee/cython"]
+use-numpy = true
+
+[tool.pytest.ini_options]
+testpaths = ["src/feebee/pytests"]

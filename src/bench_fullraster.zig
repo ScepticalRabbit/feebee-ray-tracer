@@ -5,6 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const benchargs = @import("bench/benchargs.zig");
 const common = @import("bench/benchcommon.zig");
@@ -25,7 +26,7 @@ const DEFAULT_PIXELS_SIZE = [2]F{
 const DEFAULT_FOV_SCALE: F = 1.0;
 const DEFAULT_TEX_GREY_PATH = "texture/speckle_mono.bmp";
 const DEFAULT_TEX_RGB_PATH = "texture/speckle_rgb.bmp";
-const DEFAULT_ROT = feebee.Rotation.init(0, 0, 0);
+const DEFAULT_ROT = luca.Rotation.init(0, 0, 0);
 
 const mesh_types = [_]feebee.MeshType{
     .tri3,
@@ -445,7 +446,7 @@ fn loadBenchmarkTexture(
     path: []const u8,
 ) !feebee.TexDataFix(T, C) {
     if (T == u8) {
-        return feebee.imageio.loadImage(
+        return luca.imageio.loadImage(
             u8,
             C,
             allocator,
@@ -458,7 +459,7 @@ fn loadBenchmarkTexture(
         return scaleTexture8To16(
             C,
             allocator,
-            try feebee.imageio.loadImage(
+            try luca.imageio.loadImage(
                 u8,
                 C,
                 allocator,

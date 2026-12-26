@@ -9,13 +9,19 @@
 //! artifact dumping (render, reference, diff), and fixture loading helpers.
 
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 const F = feebee.F;
-const default_simd = feebee.buildconfig.default_simd;
+const default_simd = internals.buildconfig.default_simd;
 
 pub const default_fails_root = "fails";
-pub const gold_basic_root = if (F == f64) "gold/basic" else "gold/basic_f32";
+pub var basic_gold_output: ?[]const u8 = null;
+
+pub fn basicGoldRoot() []const u8 {
+    return basic_gold_output orelse if (F == f64) "gold/basic_feebee" else "gold/basic_feebee_f32";
+}
 
 pub const rel_tol: F = if (F == f32) 1.0e-3 else 1.0e-6;
 pub const abs_tol: F = if (F == f32) 1.0e-3 else 1.0e-6;
@@ -196,60 +202,54 @@ pub fn isApproxEqual(v1: F, v2: F, r_tol: F, a_tol: F) bool {
     return (diff / largest) <= r_tol;
 }
 
-pub fn findGoldPath(
+pub fn prepareBasicGold(
     allocator: std.mem.Allocator,
     io: std.Io,
     dir: []const u8,
+    result: *const lm.NDArray(F),
     camera_idx: usize,
     frame: usize,
     field: usize,
 ) ![]const u8 {
-    const cwd = std.Io.Dir.cwd();
-    const base_names = [_][]const u8{
-        try std.fmt.allocPrint(
-            allocator,
-            "{s}/cam{d}_frame{d}_field{d}",
-            .{ dir, camera_idx, frame, field },
-        ),
-        try std.fmt.allocPrint(
-            allocator,
-            "{s}/cam{d}_frame{d}_field{d}_rgb",
-            .{ dir, camera_idx, frame, field },
-        ),
-        try std.fmt.allocPrint(
-            allocator,
-            "{s}/frame_{d}_field_{d}",
-            .{ dir, frame, field },
-        ),
-        try std.fmt.allocPrint(
-            allocator,
-            "{s}/frame_{d}_field_{d}_rgb",
-            .{ dir, frame, field },
-        ),
-    };
-    defer for (base_names) |base_name| {
-        allocator.free(base_name);
-    };
+    const name = try std.fmt.allocPrint(
+        allocator,
+        "cam{d}_frame{d}_field{d}",
+        .{ camera_idx, frame, field },
+    );
+    defer allocator.free(name);
+    const path = try std.fmt.allocPrint(allocator, "{s}/{s}.fimg", .{ dir, name });
+    errdefer allocator.free(path);
 
-    for (base_names) |base_name| {
-        const fimg_path = try std.fmt.allocPrint(allocator, "{s}.fimg", .{base_name});
-        errdefer allocator.free(fimg_path);
-        if (cwd.access(io, fimg_path, .{})) |_| {
-            return fimg_path;
-        } else |_| {
-            allocator.free(fimg_path);
-        }
-
-        const csv_path = try std.fmt.allocPrint(allocator, "{s}.csv", .{base_name});
-        errdefer allocator.free(csv_path);
-        if (cwd.access(io, csv_path, .{})) |_| {
-            return csv_path;
-        } else |_| {
-            allocator.free(csv_path);
-        }
+    if (basic_gold_output != null) {
+        // Repeated parallel configurations compare against the first render.
+        std.Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound => {
+                var out_dir = try openDirEnsured(io, dir);
+                defer out_dir.close(io);
+                const offset = result.subBase2(camera_idx, frame);
+                const image = lm.NDArray(F){
+                    .dims = result.dims[2..],
+                    .strides = result.strides[2..],
+                    .slice = result.slice[offset..][0..result.strides[1]],
+                };
+                try luca.imageio.saveImage(io, out_dir, name, &image, field, .{ .format = .fimg }, 1);
+                // TIFF's single-channel writer reads plane zero of its view.
+                var dims = [_]usize{ 1, image.dims[1], image.dims[2] };
+                const tiff_image = lm.NDArray(F){
+                    .dims = &dims,
+                    .strides = image.strides,
+                    .slice = image.slice[field * image.strides[0] ..][0..image.strides[0]],
+                };
+                try luca.imageio.saveImage(io, out_dir, name, &tiff_image, 0, .{
+                    .format = .tiff,
+                    .file_bits = 8,
+                    .scaling = .auto,
+                }, 1);
+            },
+            else => return err,
+        };
     }
-
-    return error.FileNotFound;
+    return path;
 }
 
 fn getGoldValue(
@@ -299,11 +299,11 @@ pub fn compareNDArrayToGold(
 ) !void {
     const path_is_fimg = std.mem.endsWith(u8, path, ".fimg");
     var gold = if (path_is_fimg)
-        try feebee.imageio.loadFIMG(allocator, io, path)
+        try luca.imageio.loadFIMG(allocator, io, path)
     else if (channels == 1)
-        try feebee.csvio.loadScalarCsv2D(allocator, io, path)
+        try luca.csvio.loadScalarCsv2D(allocator, io, path)
     else
-        try feebee.csvio.loadPackedCsv2D(allocator, io, path, channels);
+        try luca.csvio.loadPackedCsv2D(allocator, io, path, channels);
     defer {
         allocator.free(gold.slice);
         gold.deinit(allocator);
@@ -408,7 +408,7 @@ fn loadPackedGold(
     channels: usize,
 ) !lm.NDArray(F) {
     if (std.mem.endsWith(u8, path, ".fimg")) {
-        var array = try feebee.imageio.loadFIMG(allocator, io, path);
+        var array = try luca.imageio.loadFIMG(allocator, io, path);
         defer {
             allocator.free(array.slice);
             array.deinit(allocator);
@@ -434,7 +434,7 @@ fn loadPackedGold(
         }
         return packed_img;
     }
-    return feebee.csvio.loadPackedCsv2D(allocator, io, path, channels);
+    return luca.csvio.loadPackedCsv2D(allocator, io, path, channels);
 }
 
 fn extractFrameImageCropped(
@@ -488,7 +488,7 @@ fn saveImageArtifacts(
             return ctx.get(&[_]usize{ row, col, ch });
         }
     };
-    try feebee.csvio.savePackedGridCSV(
+    try luca.csvio.savePackedGridCSV(
         io,
         dir,
         csv_name,
@@ -517,7 +517,7 @@ fn saveImageArtifacts(
             }
         }
     }
-    try feebee.imageio.saveImage(
+    try luca.imageio.saveImage(
         io,
         dir,
         base_name,
@@ -604,16 +604,16 @@ pub fn saveComparisonArtifactsFromResult(
 // --------------------------------------------------------------------------------------
 
 pub const SingleMeshPrepared = struct {
-    sim_data: feebee.SimData,
+    sim_data: luca.SimData,
     uvs: feebee.UVMap,
-    camera: feebee.cameraprojops.CameraPrepared,
+    camera: luca.cameraprojops.CameraPrepared,
 };
 
 pub fn loadData(
     outer_alloc: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
-) !feebee.SimData {
+) !luca.SimData {
     const coords_path = try std.fmt.allocPrint(outer_alloc, "{s}/coords.csv", .{path});
     const connect_path = try std.fmt.allocPrint(
         outer_alloc,
@@ -625,7 +625,7 @@ pub fn loadData(
         try std.fmt.allocPrint(outer_alloc, "{s}/field_disp_y.csv", .{path}),
         try std.fmt.allocPrint(outer_alloc, "{s}/field_disp_z.csv", .{path}),
     };
-    return try feebee.meshio.loadSimData(
+    return try luca.meshio.loadSimData(
         outer_alloc,
         io,
         coords_path,
@@ -637,12 +637,12 @@ pub fn loadData(
 
 pub fn initCameraForCoords(
     allocator: std.mem.Allocator,
-    coords: *const feebee.Coords,
+    coords: *const luca.Coords,
     pixel_num: [2]u32,
     fov_scale: F,
-) !feebee.cameraprojops.CameraPrepared {
-    const rot = feebee.Rotation.init(0, 0, 0);
-    const cam_pos = feebee.cameraframeops.posFillFrameFromRot(
+) !luca.cameraprojops.CameraPrepared {
+    const rot = luca.Rotation.init(0, 0, 0);
+    const cam_pos = luca.cameraframeops.posFillFrameFromRot(
         coords,
         pixel_num,
         default_pixel_size,
@@ -650,12 +650,12 @@ pub fn initCameraForCoords(
         rot,
         fov_scale,
     );
-    return try feebee.cameraprojops.CameraPrepared.init(allocator, .{
+    return try luca.cameraprojops.CameraPrepared.init(allocator, .{
         .pixels_num = pixel_num,
         .pixels_size = default_pixel_size,
         .pos_world = cam_pos,
         .rot_world = rot,
-        .roi_cent_world = feebee.sceneops.boundsCenter(coords),
+        .roi_cent_world = luca.sceneops.boundsCenter(coords),
         .focal_length = default_focal_length,
         .sub_sample = 2,
     });
@@ -663,20 +663,20 @@ pub fn initCameraForCoords(
 
 fn initCameraForSimDataAllFrames(
     allocator: std.mem.Allocator,
-    sim_data: *const feebee.SimData,
+    sim_data: *const luca.SimData,
     mesh_type: feebee.MeshType,
     pixel_num: [2]u32,
     fov_scale: F,
-) !feebee.cameraprojops.CameraPrepared {
+) !luca.cameraprojops.CameraPrepared {
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const local_alloc = arena.allocator();
 
     const time_steps = if (sim_data.field) |field| field.getTimeN() else 1;
-    const mesh_inputs = try local_alloc.alloc(feebee.meshtypes.MeshInput, time_steps);
+    const mesh_inputs = try local_alloc.alloc(luca.meshtypes.MeshInput, time_steps);
 
     for (0..time_steps) |tt| {
-        var frame_coords = try feebee.Coords.initAlloc(
+        var frame_coords = try luca.Coords.initAlloc(
             local_alloc,
             sim_data.coords.mat.rows_num,
         );
@@ -706,9 +706,9 @@ fn initCameraForSimDataAllFrames(
         };
     }
 
-    const rot = feebee.Rotation.init(0, 0, 0);
-    const roi_pos = feebee.sceneops.boundsCenterOverMeshes(mesh_inputs);
-    const cam_pos = feebee.cameraframeops.posFillFrameFromRotOverMeshes(
+    const rot = luca.Rotation.init(0, 0, 0);
+    const roi_pos = luca.sceneops.boundsCenterOverMeshes(mesh_inputs);
+    const cam_pos = luca.cameraframeops.posFillFrameFromRotOverMeshes(
         mesh_inputs,
         pixel_num,
         default_pixel_size,
@@ -716,7 +716,7 @@ fn initCameraForSimDataAllFrames(
         rot,
         fov_scale,
     );
-    return try feebee.cameraprojops.CameraPrepared.init(allocator, .{
+    return try luca.cameraprojops.CameraPrepared.init(allocator, .{
         .pixels_num = pixel_num,
         .pixels_size = default_pixel_size,
         .pos_world = cam_pos,
@@ -746,7 +746,7 @@ pub fn prepareSingleMeshCase(
 
     const sim_data = try loadData(allocator, io, data_path);
     const uv_path = try std.fmt.allocPrint(allocator, "{s}/uvs.csv", .{data_path});
-    const uvs = try feebee.uvio.loadUVMap(allocator, io, uv_path);
+    const uvs = try luca.uvio.loadUVMap(allocator, io, uv_path);
     const camera = if (std.mem.startsWith(u8, test_type, "distort_"))
         try initCameraForSimDataAllFrames(
             allocator,

@@ -1,0 +1,3 @@
+include build.zig build.zig.zon
+recursive-include src *.zig *.h *.pxd
+recursive-include vendor/tinybvh *.cpp *.h

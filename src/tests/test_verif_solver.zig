@@ -10,6 +10,7 @@
 //! types (`tri3`, `tri6`, `quad4`, `quad8`, `quad9`).
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const support = @import("test_support.zig");
 const fixture = @import("test_verif_render.zig");
@@ -40,10 +41,10 @@ const quad_points = [_]SamplePoint{
 };
 
 fn projectWorldToIdealRaster(
-    cam_prep: *const feebee.cameraprojops.CameraPrepared,
+    cam_prep: *const luca.cameraprojops.CameraPrepared,
     world_pt: [3]F,
 ) [2]F {
-    const rel = feebee.lagomath.initVec3(
+    const rel = luca.lagomath.initVec3(
         F,
         world_pt[0] - cam_prep.pos_world.vec[0],
         world_pt[1] - cam_prep.pos_world.vec[1],
@@ -116,7 +117,7 @@ fn checkCase(
     );
 
     for (points) |pt| {
-        const weights = feebee.shapefun.shapeWeights(nodes_num, pt.xi_true, pt.eta_true);
+        const weights = luca.shapefun.shapeWeights(nodes_num, pt.xi_true, pt.eta_true);
         var world_pt = [3]F{ 0.0, 0.0, 0.0 };
         for (0..nodes_num) |nn| {
             world_pt[0] += weights[nn] * elem_coords[nn * 3 + 0];
@@ -143,7 +144,7 @@ fn checkCase(
             support.verif_tol.para_abs,
         );
 
-        const rec_weights = feebee.shapefun.shapeWeights(nodes_num, solved[0], solved[1]);
+        const rec_weights = luca.shapefun.shapeWeights(nodes_num, solved[0], solved[1]);
         var rec_world = [3]F{ 0.0, 0.0, 0.0 };
         for (0..nodes_num) |nn| {
             rec_world[0] += rec_weights[nn] * elem_coords[nn * 3 + 0];

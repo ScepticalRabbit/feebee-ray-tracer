@@ -9,6 +9,7 @@
 //! overlapping meshes (`tri3` and `tri6` rabbits) and seam / winding invariance.
 
 const std = @import("std");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const fixture = @import("test_verif_render.zig");
 
@@ -21,8 +22,8 @@ fn makeMesh(
     const count = element.getNodesNum();
     return .{
         .mesh_type = element,
-        .coords = feebee.Coords.init(coords, coords.len / 3),
-        .connect = feebee.Connect.init(connectivity, connectivity.len / count, count),
+        .coords = luca.Coords.init(coords, coords.len / 3),
+        .connect = luca.Connect.init(connectivity, connectivity.len / count, count),
         .disp = null,
         .shaders = .{ .mono_direct = .{ .func = .{
             .builtin = .constant,
@@ -46,7 +47,7 @@ fn loadRabbit(
     value: f64,
 ) !feebee.MeshInput {
     const directory = "data/rabbits/" ++ model ++ "_" ++ @tagName(element) ++ "/";
-    const data = try feebee.meshio.loadSimData(
+    const data = try luca.meshio.loadSimData(
         alloc,
         io,
         directory ++ "coords.csv",
@@ -78,7 +79,7 @@ fn checkRabbitPair(
 
     const mesh_a = try loadRabbit(.tri3, "riley", alloc, io, 1.0);
     const mesh_b = try loadRabbit(other, "feebs", alloc, io, 0.5);
-    const bounds = feebee.sceneops.boundsForCoords(&mesh_a.coords);
+    const bounds = luca.sceneops.boundsForCoords(&mesh_a.coords);
     const extent = @max(bounds.extent[0], bounds.extent[1]);
     for ([_]feebee.MeshInput{ mesh_a, mesh_b }, [_]f64{ 1.0, -1.0 }) |rabbit, side| {
         for (0..rabbit.coords.mat.rows_num) |ii| {

@@ -5,9 +5,11 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const F = feebee.F;
-const lagomath = feebee.lagomath;
+const lagomath = luca.lagomath;
 
 fn expectGoldParity(
     outer_alloc: std.mem.Allocator,
@@ -20,7 +22,7 @@ fn expectGoldParity(
     const local_alloc = local_arena.allocator();
 
     const data_dir = try std.fmt.allocPrint(local_alloc, "data/fast/{s}", .{case_name});
-    var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, data_dir);
+    var loaded = try internals.benchio.loadBenchScene(outer_alloc, io, data_dir);
     defer loaded.deinit();
 
     var batch = (try feebee.render(
@@ -48,10 +50,10 @@ fn expectGoldParity(
                 "gold/fast/{s}/frame_{d}_cam_{d}.fimg",
                 .{ case_name, ff, cc },
             );
-            var gold = try feebee.benchio.loadLegacyFIMG(outer_alloc, io, gold_path);
+            var gold = try internals.benchio.loadLegacyFIMG(outer_alloc, io, gold_path);
             defer gold.deinit(outer_alloc);
 
-            const actual = try feebee.benchio.extractInterleavedFrame(
+            const actual = try internals.benchio.extractInterleavedFrame(
                 outer_alloc,
                 &batch,
                 cc,
@@ -88,23 +90,23 @@ fn makeTriMesh(
     bvh_opt: feebee.MeshBvh,
     stage_buf: *[1]feebee.ShaderPipeStageInput,
 ) !feebee.MeshInput {
-    var coords = try feebee.Coords.initAlloc(alloc, 3);
+    var coords = try luca.Coords.initAlloc(alloc, 3);
     for (0..3) |nn| {
         coords.mat.set(nn, 0, verts[nn * 3 + 0]);
         coords.mat.set(nn, 1, verts[nn * 3 + 1]);
         coords.mat.set(nn, 2, verts[nn * 3 + 2]);
     }
-    var connect = try feebee.Connect.initAlloc(alloc, 1, 3);
+    var connect = try luca.Connect.initAlloc(alloc, 1, 3);
     connect.table.set(0, 0, 0);
     connect.table.set(0, 1, 1);
     connect.table.set(0, 2, 2);
 
-    var rgb_field = try feebee.Field.initAlloc(alloc, 1, 1, 3);
+    var rgb_field = try luca.Field.initAlloc(alloc, 1, 1, 3);
     rgb_field.array.set(&[_]usize{ 0, 0, 0 }, rgb[0]);
     rgb_field.array.set(&[_]usize{ 0, 0, 1 }, rgb[1]);
     rgb_field.array.set(&[_]usize{ 0, 0, 2 }, rgb[2]);
 
-    var mono_field = try feebee.Field.initAlloc(alloc, 1, 1, 1);
+    var mono_field = try luca.Field.initAlloc(alloc, 1, 1, 1);
     mono_field.array.set(&[_]usize{ 0, 0, 0 }, rgb[0]);
 
     return .{
@@ -114,7 +116,7 @@ fn makeTriMesh(
         .connect = connect,
         .shaders = .{
             .mono_direct = .{ .elem = .{ .field = mono_field } },
-            .rgb_pipe = feebee.shaderops.identityRGB(
+            .rgb_pipe = luca.shaderops.identityRGB(
                 .{ .elem = .{ .field = rgb_field } },
                 stage_buf,
             ),
@@ -139,7 +141,7 @@ test "shape functions partition of unity and derivative sum zero" {
         var d_xi: [N]F = undefined;
         var d_eta: [N]F = undefined;
 
-        feebee.shapefun.shapeFunc(N, xi, eta, &shape_vals, &d_xi, &d_eta);
+        luca.shapefun.shapeFunc(N, xi, eta, &shape_vals, &d_xi, &d_eta);
 
         var sum_n: F = 0.0;
         var sum_d_xi: F = 0.0;
@@ -174,7 +176,7 @@ test "c smoke tri3 inline and invalid output buffer dims rejection" {
         ),
     };
     const cameras = [_]feebee.CameraInput{
-        try feebee.benchio.cameraFromView(
+        try internals.benchio.cameraFromView(
             9,
             9,
             lagomath.initVec3(F, 0.0, 0.0, 2.0),
@@ -238,16 +240,16 @@ test "stage 1a gold parity: c_smoke_tri3 and ex3a_basic_fast" {
 }
 
 test "stage 1b all five element intersection kernels hit and miss" {
-    const ray_hit = feebee.ray.Ray{
+    const ray_hit = internals.ray.Ray{
         .origin = lagomath.initVec3(F, 0.0, 0.0, 0.0),
         .direction = lagomath.initVec3(F, 0.0, 0.0, 1.0),
     };
-    const ray_miss = feebee.ray.Ray{
+    const ray_miss = internals.ray.Ray{
         .origin = lagomath.initVec3(F, 10.0, 10.0, 0.0),
         .direction = lagomath.initVec3(F, 0.0, 0.0, 1.0),
     };
-    const basis_hit = feebee.intersect.buildRayProjectionBasis(ray_hit);
-    const basis_miss = feebee.intersect.buildRayProjectionBasis(ray_miss);
+    const basis_hit = internals.intersect.buildRayProjectionBasis(ray_hit);
+    const basis_miss = internals.intersect.buildRayProjectionBasis(ray_miss);
     const tol: F = if (F == f64) 1.0e-9 else 1.0e-4;
 
     const tri3 = [_]F{ -1, -1, 1, 1, -1, 1, 0, 1, 1 };
@@ -268,55 +270,55 @@ test "stage 1b all five element intersection kernels hit and miss" {
 
     try std.testing.expectApproxEqAbs(
         @as(F, 1.0),
-        feebee.intersect.intersectTri3(ray_hit, &tri3).t,
+        internals.intersect.intersectTri3(ray_hit, &tri3).t,
         tol,
     );
     try std.testing.expect(
-        !std.math.isFinite(feebee.intersect.intersectTri3(ray_miss, &tri3).t),
+        !std.math.isFinite(internals.intersect.intersectTri3(ray_miss, &tri3).t),
     );
     try std.testing.expectApproxEqAbs(
         @as(F, 1.0),
-        feebee.intersect.intersectQuad4(ray_hit, &quad4).t,
+        internals.intersect.intersectQuad4(ray_hit, &quad4).t,
         tol,
     );
     try std.testing.expect(
-        !std.math.isFinite(feebee.intersect.intersectQuad4(ray_miss, &quad4).t),
+        !std.math.isFinite(internals.intersect.intersectQuad4(ray_miss, &quad4).t),
     );
     try std.testing.expectApproxEqAbs(
         @as(F, 1.0),
-        feebee.intersect.intersectCurvedElem(6, ray_hit, basis_hit, &tri6).t,
+        internals.intersect.intersectCurvedElem(6, ray_hit, basis_hit, &tri6).t,
         tol,
     );
     try std.testing.expect(
         !std.math.isFinite(
-            feebee.intersect.intersectCurvedElem(6, ray_miss, basis_miss, &tri6).t,
+            internals.intersect.intersectCurvedElem(6, ray_miss, basis_miss, &tri6).t,
         ),
     );
     try std.testing.expectApproxEqAbs(
         @as(F, 1.0),
-        feebee.intersect.intersectCurvedElem(8, ray_hit, basis_hit, &quad8).t,
+        internals.intersect.intersectCurvedElem(8, ray_hit, basis_hit, &quad8).t,
         tol,
     );
     try std.testing.expect(
         !std.math.isFinite(
-            feebee.intersect.intersectCurvedElem(8, ray_miss, basis_miss, &quad8).t,
+            internals.intersect.intersectCurvedElem(8, ray_miss, basis_miss, &quad8).t,
         ),
     );
     try std.testing.expectApproxEqAbs(
         @as(F, 1.0),
-        feebee.intersect.intersectCurvedElem(9, ray_hit, basis_hit, &quad9).t,
+        internals.intersect.intersectCurvedElem(9, ray_hit, basis_hit, &quad9).t,
         tol,
     );
     try std.testing.expect(
         !std.math.isFinite(
-            feebee.intersect.intersectCurvedElem(9, ray_miss, basis_miss, &quad9).t,
+            internals.intersect.intersectCurvedElem(9, ray_miss, basis_miss, &quad9).t,
         ),
     );
 }
 
 test "parachunkexec static, dynamic, and error propagation" {
     const alloc = std.testing.allocator;
-    var pool = feebee.scalingpolicy.ManagedThreadPool.init(alloc, 4);
+    var pool = internals.scalingpolicy.ManagedThreadPool.init(alloc, 4);
     defer pool.deinit();
     var exec = pool.executor();
 
@@ -344,7 +346,7 @@ test "parachunkexec static, dynamic, and error propagation" {
     };
 
     var static_ctx = FillCtx{ .out = static_out };
-    feebee.parachunkexec.runStaticRange(
+    luca.parachunkexec.runStaticRange(
         &exec,
         @ptrCast(&static_ctx),
         FillAdapter.run,
@@ -359,7 +361,7 @@ test "parachunkexec static, dynamic, and error propagation" {
     defer alloc.free(dyn_out);
     @memset(dyn_out, 0);
     var dyn_ctx = FillCtx{ .out = dyn_out };
-    feebee.parachunkexec.runDynRange(
+    luca.parachunkexec.runDynRange(
         &exec,
         @ptrCast(&dyn_ctx),
         FillAdapter.run,
@@ -387,7 +389,7 @@ test "parachunkexec static, dynamic, and error propagation" {
     var dummy: u8 = 0;
     try std.testing.expectError(
         error.TestWorkerFailure,
-        feebee.parachunkexec.runDynRangeWithWorkerErr(
+        luca.parachunkexec.runDynRangeWithWorkerErr(
             &exec,
             @ptrCast(&dummy),
             FailAdapter.run,
@@ -400,28 +402,28 @@ test "parachunkexec static, dynamic, and error propagation" {
 test "scalingpolicy budget and scanline grain size" {
     try std.testing.expectEqual(
         @as(u16, 1),
-        feebee.scalingpolicy.availableThreadBudget(.serial),
+        internals.scalingpolicy.availableThreadBudget(.serial),
     );
     try std.testing.expectEqual(
         @as(u16, 1),
-        feebee.scalingpolicy.availableThreadBudget(.{ .threads = 0 }),
+        internals.scalingpolicy.availableThreadBudget(.{ .threads = 0 }),
     );
     try std.testing.expectEqual(
         @as(u16, 8),
-        feebee.scalingpolicy.availableThreadBudget(.{ .threads = 8 }),
+        internals.scalingpolicy.availableThreadBudget(.{ .threads = 8 }),
     );
-    try std.testing.expect(feebee.scalingpolicy.availableThreadBudget(.auto) >= 1);
+    try std.testing.expect(internals.scalingpolicy.availableThreadBudget(.auto) >= 1);
     try std.testing.expectEqual(
         @as(usize, 4),
-        feebee.scalingpolicy.renderWorkers(8, 4),
+        internals.scalingpolicy.renderWorkers(8, 4),
     );
     try std.testing.expectEqual(
         @as(usize, 4),
-        feebee.scalingpolicy.scanlineGrainSize(512, 8),
+        internals.scalingpolicy.scanlineGrainSize(512, 8),
     );
     try std.testing.expectEqual(
         @as(usize, 1),
-        feebee.scalingpolicy.scanlineGrainSize(16, 8),
+        internals.scalingpolicy.scanlineGrainSize(16, 8),
     );
 }
 
@@ -438,7 +440,7 @@ test "multi-thread rendering matches single-thread bit-for-bit" {
     for (cases) |case_name| {
         var path_buf: [128]u8 = undefined;
         const data_dir = try std.fmt.bufPrint(&path_buf, "data/fast/{s}", .{case_name});
-        var loaded = try feebee.benchio.loadBenchScene(alloc, io, data_dir);
+        var loaded = try internals.benchio.loadBenchScene(alloc, io, data_dir);
         defer loaded.deinit();
 
         var serial_cfg = loaded.config;
@@ -487,9 +489,9 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
     const grid_n: usize = 48;
     const elem_count: usize = grid_n * grid_n * 2;
     const node_count: usize = (grid_n + 1) * (grid_n + 1);
-    var coords = try feebee.Coords.initAlloc(alloc, node_count);
-    var connect = try feebee.Connect.initAlloc(alloc, elem_count, 3);
-    var colors_field = try feebee.Field.initAlloc(alloc, 1, elem_count, 3);
+    var coords = try luca.Coords.initAlloc(alloc, node_count);
+    var connect = try luca.Connect.initAlloc(alloc, elem_count, 3);
+    var colors_field = try luca.Field.initAlloc(alloc, 1, elem_count, 3);
 
     const step: F = 2.0 / @as(F, @floatFromInt(grid_n));
     for (0..grid_n + 1) |jj| {
@@ -534,7 +536,7 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
         .coords = coords,
         .connect = connect,
         .shaders = .{
-            .rgb_pipe = feebee.shaderops.identityRGB(
+            .rgb_pipe = luca.shaderops.identityRGB(
                 .{ .elem = .{ .field = colors_field } },
                 &stage_buf,
             ),
@@ -543,7 +545,7 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
         .bvh = .classic,
     }};
     const cameras = [_]feebee.CameraInput{
-        try feebee.benchio.cameraFromView(
+        try internals.benchio.cameraFromView(
             32,
             32,
             lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -575,7 +577,7 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
 }
 
 test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
-    const tol = feebee.buildconfig.tol.aabb_min_buffer;
+    const tol = internals.buildconfig.tol.aabb_min_buffer;
 
     const tri6_coords = [_]F{
         0.0,  0.0,   0.0,
@@ -585,8 +587,8 @@ test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
         0.75, 0.75,  -0.4,
         -0.3, 0.5,   0.35,
     };
-    var tri6_box = feebee.bvh.AABB.initEmpty();
-    feebee.bvh.AABB.buildForElementBezier(.tri6, &tri6_box, &tri6_coords);
+    var tri6_box = internals.bvh.AABB.initEmpty();
+    internals.bvh.AABB.buildForElementBezier(.tri6, &tri6_box, &tri6_coords);
     tri6_box.expand(0.0, tol);
     for (0..21) |ii| {
         const xi = @as(F, @floatFromInt(ii)) / 20.0;
@@ -595,7 +597,7 @@ test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
             if (xi + eta > 1.0 + 1.0e-9) {
                 continue;
             }
-            const w = feebee.shapefun.shapeWeights(6, xi, eta);
+            const w = luca.shapefun.shapeWeights(6, xi, eta);
             for (0..3) |ax| {
                 var val: F = 0.0;
                 for (0..6) |nn| {
@@ -618,11 +620,11 @@ test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
         -1.2, 0.0,  -0.2,
         0.0,  0.0,  0.85,
     };
-    var quad9_box = feebee.bvh.AABB.initEmpty();
-    feebee.bvh.AABB.buildForElementBezier(.quad9, &quad9_box, &quad9_coords);
+    var quad9_box = internals.bvh.AABB.initEmpty();
+    internals.bvh.AABB.buildForElementBezier(.quad9, &quad9_box, &quad9_coords);
     quad9_box.expand(0.0, tol);
-    var quad9_sub1 = feebee.bvh.AABB.initEmpty();
-    feebee.bvh.AABB.buildForElementBezierSubdiv(.quad9, &quad9_sub1, &quad9_coords, 1);
+    var quad9_sub1 = internals.bvh.AABB.initEmpty();
+    internals.bvh.AABB.buildForElementBezierSubdiv(.quad9, &quad9_sub1, &quad9_coords, 1);
     quad9_sub1.expand(0.0, tol);
     try std.testing.expect(quad9_sub1.surfaceArea() <= quad9_box.surfaceArea() + 1.0e-9);
 }
@@ -653,7 +655,7 @@ test "tinybvh C backend and heterogeneous BVH match classic BVH on tri3 scene" {
         ),
     };
     const cameras = [_]feebee.CameraInput{
-        try feebee.benchio.cameraFromView(
+        try internals.benchio.cameraFromView(
             16,
             16,
             lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -690,18 +692,18 @@ test "tinybvh C backend and heterogeneous BVH match classic BVH on tri3 scene" {
 }
 
 test "resolveMeshBvh defaults and linear bezier rejection" {
-    const lin_auto = try feebee.resolveMeshBvh(.auto, false);
-    try std.testing.expectEqual(feebee.ResolvedMeshBvh.tinycurve, lin_auto);
+    const lin_auto = try internals.types.resolveMeshBvh(.auto, false);
+    try std.testing.expectEqual(internals.types.ResolvedMeshBvh.tinycurve, lin_auto);
 
-    const cur_auto = try feebee.resolveMeshBvh(.auto, true);
+    const cur_auto = try internals.types.resolveMeshBvh(.auto, true);
     try std.testing.expectEqual(
-        feebee.ResolvedMeshBvh{ .tinycurve_bezier = .{ .subdivs = 1 } },
+        internals.types.ResolvedMeshBvh{ .tinycurve_bezier = .{ .subdivs = 1 } },
         cur_auto,
     );
 
     try std.testing.expectError(
         error.InvalidBvhForElementType,
-        feebee.resolveMeshBvh(.{ .tinycurve_bezier = .{ .subdivs = 1 } }, false),
+        internals.types.resolveMeshBvh(.{ .tinycurve_bezier = .{ .subdivs = 1 } }, false),
     );
 }
 
@@ -713,7 +715,7 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
     const alloc = arena.allocator();
 
     // Unit quad at z = 0 with a 2-channel nodal field [u_val, v_val] and HDR values > 1.0
-    var coords = try feebee.Coords.initAlloc(alloc, 4);
+    var coords = try luca.Coords.initAlloc(alloc, 4);
     coords.mat.set(0, 0, -1.0);
     coords.mat.set(0, 1, -1.0);
     coords.mat.set(0, 2, 0.0);
@@ -727,18 +729,18 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
     coords.mat.set(3, 1, 1.0);
     coords.mat.set(3, 2, 0.0);
 
-    var connect = try feebee.Connect.initAlloc(alloc, 1, 4);
+    var connect = try luca.Connect.initAlloc(alloc, 1, 4);
     for (0..4) |nn| {
         connect.table.set(0, nn, nn);
     }
 
-    var nodal_field = try feebee.Field.initAlloc(alloc, 1, 4, 2);
+    var nodal_field = try luca.Field.initAlloc(alloc, 1, 4, 2);
     for (0..4) |nn| {
         nodal_field.array.set(&[_]usize{ 0, nn, 0 }, 2.5);
         nodal_field.array.set(&[_]usize{ 0, nn, 1 }, -3.75);
     }
     var mf_stage: [1]feebee.ShaderPipeStageInput = undefined;
-    const mf_pipe = feebee.shaderops.identityMulti(
+    const mf_pipe = luca.shaderops.identityMulti(
         2,
         .{ .nodal = .{ .field = nodal_field } },
         &mf_stage,
@@ -758,7 +760,7 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
 
     // 1. Multifield rejected on ray_trace camera.
     const bad_cam = [_]feebee.CameraInput{
-        try feebee.benchio.cameraFromView(
+        try internals.benchio.cameraFromView(
             16,
             16,
             lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -776,7 +778,7 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
     );
 
     // 2. Multifield ray_cast preserves unclamped HDR/negative values + Gaussian PSF + BrownCon.
-    var cam_cast = try feebee.benchio.cameraFromView(
+    var cam_cast = try internals.benchio.cameraFromView(
         16,
         16,
         lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -791,9 +793,9 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
     cam_cast.psf = .{ .gaussian = .{ .sigma_px = 0.7, .supp_rad_px = 2.0 } };
 
     const cams = [_]feebee.CameraInput{cam_cast};
-    var caps = [_]feebee.FrameBenchCapture{.{}};
-    var e2e = feebee.EndToEndTimes{};
-    var batch = (try feebee.renderAdvanced(
+    var caps = [_]internals.types.FrameBenchCapture{.{}};
+    var e2e = internals.types.EndToEndTimes{};
+    var batch = (try internals.render_mod.renderAdvanced(
         outer_alloc,
         io,
         &cams,
@@ -820,7 +822,7 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
     );
 
     // 3. ray_trace with Gaussian PSF ray jitter + distortion runs cleanly.
-    var cam_rt = try feebee.benchio.cameraFromView(
+    var cam_rt = try internals.benchio.cameraFromView(
         16,
         16,
         lagomath.initVec3(F, 0.0, 0.0, 4.0),
@@ -896,7 +898,7 @@ test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
         }
     }
 
-    const geom = feebee.sceneprep.MeshGeomFrame{
+    const geom = internals.sceneprep.MeshGeomFrame{
         .mesh_type = .tri3,
         .elem_count = elem_count,
         .elem_coords = coords,
@@ -905,7 +907,7 @@ test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
     var local_arena = std.heap.ArenaAllocator.init(alloc);
     defer local_arena.deinit();
 
-    var tc_blas = try feebee.tinycurvebvh.buildSingleBlas(
+    var tc_blas = try internals.tinycurvebvh.buildSingleBlas(
         alloc,
         local_arena.allocator(),
         null,
@@ -916,7 +918,7 @@ test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
     );
     defer tc_blas.deinit(alloc);
 
-    var tb_blas = try feebee.tinybvh.buildSingleBlas(alloc, &geom, 0, false);
+    var tb_blas = try internals.tinybvh.buildSingleBlas(alloc, &geom, 0, false);
     defer tb_blas.deinit(alloc);
 
     if (comptime F != f64) {

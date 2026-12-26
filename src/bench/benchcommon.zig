@@ -5,11 +5,13 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
+const luca = @import("luca");
 const feebee = @import("feebee");
 const benchargs = @import("benchargs.zig");
 
 const F = feebee.F;
-const lm = feebee.lagomath;
+const lm = luca.lagomath;
 const Timestamp = std.Io.Clock.Timestamp;
 
 pub const ShaderType = enum {
@@ -38,7 +40,7 @@ pub const BenchRenderDefaults = struct {
     focal_leng: F,
     pixels_size: [2]F,
     fov_scale: F,
-    rot: feebee.Rotation,
+    rot: luca.Rotation,
     distort: feebee.DistortParams = .none,
     subpixel_center_map: feebee.SubPixelCenterMap = .per_tile,
     ray_mode: benchargs.RayMode = .ray_cast,
@@ -275,7 +277,7 @@ pub fn loadNDArrayFromCSV(
     is_time_series: bool,
 ) !lm.NDArray(F) {
     if (is_time_series) {
-        var base = try feebee.csvio.loadScalarCsv2D(outer_alloc, io, path);
+        var base = try luca.csvio.loadScalarCsv2D(outer_alloc, io, path);
         defer {
             outer_alloc.free(base.slice);
             base.deinit(outer_alloc);
@@ -301,17 +303,17 @@ pub fn loadNDArrayFromCSV(
     var arena = std.heap.ArenaAllocator.init(outer_alloc);
     defer arena.deinit();
     const local_alloc = arena.allocator();
-    const lines = try feebee.csvio.readCsvToList(local_alloc, io, path);
+    const lines = try luca.csvio.readCsvToList(local_alloc, io, path);
 
-    if (feebee.csvio.hasPackedChannels(lines.items[0])) {
-        return feebee.csvio.loadPackedCsv2DFromLines(
+    if (luca.csvio.hasPackedChannels(lines.items[0])) {
+        return luca.csvio.loadPackedCsv2DFromLines(
             outer_alloc,
             lines.items,
             requested_channels,
         );
     }
 
-    return feebee.csvio.loadScalarCsv2DFromLines(outer_alloc, lines.items);
+    return luca.csvio.loadScalarCsv2DFromLines(outer_alloc, lines.items);
 }
 
 pub fn loadBenchmarkMeshInput(
@@ -344,7 +346,7 @@ pub fn loadBenchmarkMeshInput(
         &[_][]const u8{ data_dir, "uvs.csv" },
     );
 
-    const sim_data = try feebee.meshio.loadSimData(
+    const sim_data = try luca.meshio.loadSimData(
         allocator,
         io,
         coord_path,
@@ -416,11 +418,11 @@ pub fn loadBenchmarkMeshInput(
             else => unreachable,
         };
         const stages = try allocator.alloc(feebee.ShaderPipeStageInput, 1);
-        stages[0] = feebee.shaderops.stageSource(pipe_source);
+        stages[0] = luca.shaderops.stageSource(pipe_source);
         break :blk .{
             .rgb_pipe = .{
                 .stages = stages,
-                .resolver = .{ .identity = feebee.shaderpipe.identity_channels_3 },
+                .resolver = .{ .identity = luca.shaderpipe.identity_channels_3 },
             },
         };
     } else blk: {
@@ -544,8 +546,8 @@ pub fn runBenchmarkWithImageOut(
         mesh_bvh,
     );
 
-    const roi_pos = feebee.sceneops.boundsCenter(&mesh_input.coords);
-    const cam_pos = feebee.cameraframeops.posFillFrameFromRot(
+    const roi_pos = luca.sceneops.boundsCenter(&mesh_input.coords);
+    const cam_pos = luca.cameraframeops.posFillFrameFromRot(
         &mesh_input.coords,
         render_defaults.pixels_num,
         render_defaults.pixels_size,
@@ -618,8 +620,8 @@ pub fn runBenchmarkWithImageOut(
         config_run.output_name_format = case_name;
     }
 
-    var caps = [_]feebee.FrameBenchCapture{.{}};
-    var e2e_times = feebee.EndToEndTimes{};
+    var caps = [_]internals.types.FrameBenchCapture{.{}};
+    var e2e_times = internals.types.EndToEndTimes{};
 
     const needs_images_arr = config_run.save_strategy == .memory or
         config_run.save_strategy == .both;
@@ -635,7 +637,7 @@ pub fn runBenchmarkWithImageOut(
             &meshes,
             config_run,
         );
-        image_arr_opt = try feebee.imageops.initImageBatchArray(
+        image_arr_opt = try luca.imageops.initImageBatchArray(
             outer_alloc,
             dims,
         );
@@ -643,7 +645,7 @@ pub fn runBenchmarkWithImageOut(
 
     const e2e_start = Timestamp.now(io, .awake);
     if (image_arr_opt) |*arr| {
-        try feebee.renderAdvancedInto(
+        try internals.render_mod.renderAdvancedInto(
             outer_alloc,
             io,
             &cameras,
@@ -657,7 +659,7 @@ pub fn runBenchmarkWithImageOut(
             },
         );
     } else {
-        _ = try feebee.renderAdvanced(
+        _ = try internals.render_mod.renderAdvanced(
             outer_alloc,
             io,
             &cameras,
@@ -753,13 +755,13 @@ pub fn writeBenchmarkConfig(
     try writer.print("runs={d}\n", .{bench_args.runs});
     try writer.print("fov_scale={d:.6}\n", .{fov_scale});
     try writer.print("build_simd={s}\n", .{
-        @tagName(feebee.buildconfig.default_simd),
+        @tagName(internals.buildconfig.default_simd),
     });
     try writer.print("build_simd_vector_width={d}\n", .{
-        feebee.buildconfig.S,
+        internals.buildconfig.S,
     });
     try writer.print("build_simd_leaf={s}\n", .{
-        @tagName(feebee.buildconfig.simd_leaf),
+        @tagName(internals.buildconfig.simd_leaf),
     });
     try writer.print("build_precision={s}\n", .{@typeName(F)});
     try writer.writeAll("argv_begin\n");
@@ -990,7 +992,7 @@ fn calcTexFuncParams(tex_func_case: TexFuncCase) feebee.FuncShaderParams {
                 },
             },
         },
-        else => feebee.shaderfunc.normFuncShaderParams(
+        else => luca.shaderfunc.normFuncShaderParams(
             tex_func_case.builtin,
             .{},
         ),

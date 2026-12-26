@@ -7,9 +7,12 @@
 const std = @import("std");
 const feebee = @import("feebee");
 const F = feebee.F;
-const lagomath = feebee.lagomath;
 
 pub fn main(init: std.process.Init) !void {
+    try run(init, false, "out/demo00_quickstart");
+}
+
+pub fn run(init: std.process.Init, ray_cast: bool, output_dir: []const u8) !void {
     const outer_alloc = init.gpa;
     const io = init.io;
 
@@ -44,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
         .coords = coords,
         .connect = connect,
         .shaders = .{
-            .rgb_pipe = feebee.shaderops.identityRGB(
+            .rgb_pipe = feebee.identityRGB(
                 .{ .elem = .{ .field = color_field } },
                 &stage_buf,
             ),
@@ -52,21 +55,23 @@ pub fn main(init: std.process.Init) !void {
         .material = .unlit,
     }};
 
-    var camera = try feebee.benchio.cameraFromView(
+    var camera = try feebee.cameraFromView(
         320,
         240,
-        lagomath.initVec3(F, 0.0, 0.0, 3.0),
-        lagomath.initVec3(F, 0.0, 0.0, 0.0),
+        feebee.initVec3(F, 0.0, 0.0, 3.0),
+        feebee.initVec3(F, 0.0, 0.0, 0.0),
         45.0,
         0.0,
         0.0,
         .rgb,
-        .{
+        if (ray_cast) .{ .ray_cast = .{
+            .background_value = 0.1,
+        } } else .{
             .ray_trace = .{
                 .samples = 4,
                 .min_samples = 4,
                 .max_depth = 1,
-                .background_color = lagomath.initVec3(F, 0.1, 0.12, 0.15),
+                .background_color = feebee.initVec3(F, 0.1, 0.12, 0.15),
             },
         },
     );
@@ -86,6 +91,6 @@ pub fn main(init: std.process.Init) !void {
         &cameras,
         &meshes,
         config,
-        "out/demo00_quickstart",
+        output_dir,
     );
 }
