@@ -1,8 +1,6 @@
 name: Python Package Build
 
 on:
-  push:
-    branches: [main, dev]
   pull_request:
     branches: [main, dev]
 
@@ -59,4 +57,4 @@ jobs:
         run: python -I -c "import feebee; import feebee.cython.feebee"
 
       - name: Python run parity test suite
-        run: python -m pytest src/feebee/pytests -s
+        run: python -m pytest --pyargs feebee.pytests -s

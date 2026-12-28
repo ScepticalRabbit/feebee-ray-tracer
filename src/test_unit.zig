@@ -630,6 +630,9 @@ test "bezier AABB bounds enclose curved tri6, quad8, and quad9 elements" {
 }
 
 test "tinybvh C backend and heterogeneous BVH match classic BVH on tri3 scene" {
+    if (comptime !internals.buildconfig.enable_tinybvh) {
+        return error.SkipZigTest;
+    }
     const outer_alloc = std.testing.allocator;
     const io = std.testing.io;
     var arena = std.heap.ArenaAllocator.init(outer_alloc);
@@ -857,6 +860,9 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
 }
 
 test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
+    if (comptime !internals.buildconfig.enable_tinybvh) {
+        return error.SkipZigTest;
+    }
     const alloc = std.testing.allocator;
     const grid_n: usize = 16;
     const elem_count: usize = grid_n * grid_n * 2;

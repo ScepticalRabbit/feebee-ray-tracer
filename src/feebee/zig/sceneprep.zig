@@ -124,6 +124,9 @@ pub fn validateInputs(
             mesh.bvh,
             mesh.mesh_type.isCurved(),
         );
+        if (!buildconfig.enable_tinybvh and resolved == .tinybvh) {
+            return error.TinyBvhDisabled;
+        }
         if (resolved == .tinybvh and mesh.mesh_type != .tri3) {
             return error.TinyBvhOnlySupportsTri3;
         }

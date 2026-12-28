@@ -72,52 +72,48 @@ pub fn build(b: *std.Build) void {
             "simd-bvh-build",
             "BVH construction SIMD: off or on",
         ) orelse defaults.simd_bvh_build,
+        .enable_tinybvh = b.option(
+            bool,
+            "enable-tinybvh",
+            "Enable vendored TinyBVH C++ backend (Zig-only; excluded from Python wheels)",
+        ) orelse defaults.enable_tinybvh,
     };
 
     const build_options_module = createBuildOptionsModule(b, options);
     const luca_module = lucaModule(b, target, optimize, options);
 
-    const tinybvh_mod = b.createModule(.{
-        .target = target,
-        .optimize = optimize,
-        .link_libcpp = true,
-    });
-    tinybvh_mod.addIncludePath(b.path("vendor/tinybvh"));
-    const cpp_flags: []const []const u8 = if (target.result.cpu.arch == .x86_64)
-        &.{ "-std=c++17", "-mavx2", "-mfma" }
-    else
-        &.{"-std=c++17"};
-    tinybvh_mod.addCSourceFile(.{
-        .file = b.path("vendor/tinybvh/tiny_bvh_c.cpp"),
-        .flags = cpp_flags,
-    });
-    const tinybvh_lib = b.addLibrary(.{
-        .linkage = .static,
-        .name = "tinybvh_c",
-        .root_module = tinybvh_mod,
-    });
-    const tinybvh_c_hdr = b.addTranslateC(.{
-        .root_source_file = b.path("vendor/tinybvh/tiny_bvh_c.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-
-    const internals = b.createModule(.{
-        .root_source_file = b.path("src/feebee/zig/internals.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "luca", .module = luca_module },
-            .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
-        },
-    });
-    internals.linkLibrary(tinybvh_lib);
+    const internals = createInternalsModule(
+        b,
+        target,
+        optimize,
+        build_options_module,
+        luca_module,
+        options.enable_tinybvh,
+    );
     const feebee_module = b.addModule("feebee", .{
         .root_source_file = b.path("src/feebee/zig/feebee.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "feebee_internal", .module = internals }},
+    });
+
+    // Python wheels always build pure Zig (no vendored TinyBVH C++ backend).
+    var python_options = options;
+    python_options.enable_tinybvh = false;
+    const python_build_options = createBuildOptionsModule(b, python_options);
+    const python_internals = createInternalsModule(
+        b,
+        target,
+        optimize,
+        python_build_options,
+        luca_module,
+        false,
+    );
+    const python_feebee_module = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/feebee.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "feebee_internal", .module = python_internals }},
     });
 
     const abi_module = b.createModule(.{
@@ -128,8 +124,8 @@ pub fn build(b: *std.Build) void {
         .pic = true,
         .strip = strip,
         .imports = &.{
-            .{ .name = "feebee", .module = feebee_module },
-            .{ .name = "feebee_internal", .module = internals },
+            .{ .name = "feebee", .module = python_feebee_module },
+            .{ .name = "feebee_internal", .module = python_internals },
         },
     });
     const python_lib = b.addLibrary(.{
@@ -385,6 +381,65 @@ fn lucaModule(
         .simd = options.simd,
         .@"simd-vector-width" = options.simd_vector_width,
     }).module("luca");
+}
+
+fn createInternalsModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    build_options_module: *std.Build.Module,
+    luca_module: *std.Build.Module,
+    enable_tinybvh: bool,
+) *std.Build.Module {
+    if (!enable_tinybvh) {
+        return b.createModule(.{
+            .root_source_file = b.path("src/feebee/zig/internals.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "build_options", .module = build_options_module },
+                .{ .name = "luca", .module = luca_module },
+            },
+        });
+    }
+
+    const tinybvh_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libcpp = true,
+    });
+    tinybvh_mod.addIncludePath(b.path("vendor/tinybvh"));
+    const cpp_flags: []const []const u8 = if (target.result.cpu.arch == .x86_64)
+        &.{ "-std=c++17", "-mavx2", "-mfma" }
+    else
+        &.{"-std=c++17"};
+    tinybvh_mod.addCSourceFile(.{
+        .file = b.path("vendor/tinybvh/tiny_bvh_c.cpp"),
+        .flags = cpp_flags,
+    });
+    const tinybvh_lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "tinybvh_c",
+        .root_module = tinybvh_mod,
+    });
+    const tinybvh_c_hdr = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/tinybvh/tiny_bvh_c.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const internals = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/internals.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "build_options", .module = build_options_module },
+            .{ .name = "luca", .module = luca_module },
+            .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
+        },
+    });
+    internals.linkLibrary(tinybvh_lib);
+    return internals;
 }
 
 fn createBuildOptionsModule(

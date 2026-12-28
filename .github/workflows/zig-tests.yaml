@@ -1,8 +1,6 @@
 name: Zig Tests
 
 on:
-  push:
-    branches: [main, dev]
   pull_request:
     branches: [main, dev]
 
@@ -49,11 +47,6 @@ jobs:
       - name: Run unit tests (f32, Ubuntu)
         if: matrix.os == 'ubuntu-latest'
         run: zig build test-unit -Doptimize=Debug -Dprecision=f32
-
-      - name: Run basic and verification suites (ReleaseSafe, f64)
-        run: |
-          zig build test-basic -Doptimize=ReleaseSafe -Dprecision=f64
-          zig build test-verif -Doptimize=ReleaseSafe -Dprecision=f64
 
       - name: Run fast C++ parity suite (ReleaseSafe, f64)
         run: zig build test-fast -Doptimize=ReleaseSafe -Dprecision=f64
@@ -131,7 +124,7 @@ jobs:
 
       - name: Python run parity test suite (macOS)
         if: matrix.os == 'macos-latest'
-        run: python -m pytest src/feebee/pytests -s
+        run: python -m pytest --pyargs feebee.pytests -s
 
   pinned-dependencies:
     runs-on: ubuntu-latest

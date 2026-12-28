@@ -33,4 +33,5 @@ pub const Options = struct {
     simd_packet: SimdPacketMode = .off,
     simd_tex: SimdTexMode = .off,
     simd_bvh_build: SimdBvhBuildMode = .off,
+    enable_tinybvh: bool = true,
 };

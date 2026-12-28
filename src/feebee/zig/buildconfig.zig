@@ -51,6 +51,8 @@ pub const simd_bvh_build: SimdBvhBuildMode = if (default_simd == .off)
 else
     @field(SimdBvhBuildMode, @tagName(build_options.simd_bvh_build));
 
+pub const enable_tinybvh: bool = build_options.enable_tinybvh;
+
 pub fn defaultSimdVecWidthForPrecision(comptime precision: type) comptime_int {
     if (build_options.simd_vector_width > 0) {
         return build_options.simd_vector_width;

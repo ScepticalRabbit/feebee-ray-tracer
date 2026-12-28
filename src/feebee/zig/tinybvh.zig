@@ -17,7 +17,8 @@ const sceneprep = @import("sceneprep.zig");
 const ray_mod = @import("ray.zig");
 const bvh = @import("bvh.zig");
 
-const c = @import("tinybvh_c");
+const c = if (buildconfig.enable_tinybvh) @import("tinybvh_c") else struct {};
+const Handle = if (buildconfig.enable_tinybvh) *c.tbvh_bvh else *anyopaque;
 
 const AABB = bvh.AABB;
 
@@ -26,7 +27,7 @@ const AABB = bvh.AABB;
 // --------------------------------------------------------------------------------------
 
 pub const Blas = struct {
-    handle: *c.tbvh_bvh,
+    handle: Handle,
     /// Padded 4-float vertex buffer used only when `F == f32`.
     verts_f32: []align(16) f32 = &.{},
     leaf_coords: []F,
@@ -42,6 +43,10 @@ pub const Blas = struct {
     blas_idx: i32,
 
     pub fn deinit(self: *Blas, alloc: std.mem.Allocator) void {
+        if (comptime !buildconfig.enable_tinybvh) {
+            alloc.free(self.leaf_coords);
+            return;
+        }
         c.tbvh_destroy(self.handle);
         if (self.verts_f32.len > 0) {
             alloc.free(self.verts_f32);
@@ -50,6 +55,9 @@ pub const Blas = struct {
     }
 
     pub fn rawNodeBuffer(self: *const Blas) ![]const u8 {
+        if (comptime !buildconfig.enable_tinybvh) {
+            return error.TinyBvhDisabled;
+        }
         var ptr: ?*const anyopaque = null;
         var byte_len: usize = 0;
         if (c.tbvh_get_buffer(
@@ -65,6 +73,9 @@ pub const Blas = struct {
     }
 
     pub fn sahCost(self: *const Blas) !f64 {
+        if (comptime !buildconfig.enable_tinybvh) {
+            return error.TinyBvhDisabled;
+        }
         var cost: f64 = 0.0;
         if (c.tbvh_get_sah_cost(self.handle, &cost) != c.TBVH_SUCCESS) {
             return error.TinyBvhSahUnavailable;
@@ -96,6 +107,9 @@ pub fn intersectBlasClosest(
     mesh_blas: *const Blas,
     best_hit: *HitT,
 ) void {
+    if (comptime !buildconfig.enable_tinybvh) {
+        unreachable;
+    }
     const t_limit = best_hit.t;
     if (comptime F == f64) {
         var r_c: c.tbvh_rayd = undefined;
@@ -164,6 +178,9 @@ pub fn buildSingleBlas(
     blas_idx: i32,
     enable_threading: bool,
 ) !Blas {
+    if (comptime !buildconfig.enable_tinybvh) {
+        return error.TinyBvhDisabled;
+    }
     if (geom.mesh_type != .tri3) {
         return error.TinyBvhOnlySupportsTri3;
     }

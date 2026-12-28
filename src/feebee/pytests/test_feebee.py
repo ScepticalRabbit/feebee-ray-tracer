@@ -12,7 +12,8 @@ import tempfile
 from lagobind.toolchain import probe_zig_version, select_zig_runner
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+_SOURCE_ROOT = Path(__file__).resolve().parents[3]
+ROOT = _SOURCE_ROOT if (_SOURCE_ROOT / "data" / "fast").is_dir() else Path.cwd()
 DATA = ROOT / "data" / "fast"
 BUILD_OPTIONS = ("-Doptimize=ReleaseFast", "-Dprecision=f64", "-Dsimd=on")
 DEMOS = (
