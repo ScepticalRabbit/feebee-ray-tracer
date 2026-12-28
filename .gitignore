@@ -19,7 +19,6 @@ bin/
 !.gitignore
 !.github/
 !.zenodo.json
-!images/*.png # readme images
 
 # Do not keep any large output directories with images or other output in them
 out/
@@ -73,6 +72,7 @@ maths/
 !gold/fast/**
 !gold/full/
 !gold/full/**
+!images/*.png
 
 # Misc
 *.swp
