@@ -383,13 +383,13 @@ pub fn loadBenchmarkMeshInput(
                 );
                 if (T == u8) {
                     break :blk_t .{ .tex_rgb_u8 = .{
-                        .uvs = uvs_raw,
+                        .uvs = .{ .nodal = uvs_raw },
                         .tex = texture_rgb,
                         .samp_cfg = samp_cfg.?,
                     } };
                 } else if (T == u16) {
                     break :blk_t .{ .tex_rgb_u16 = .{
-                        .uvs = uvs_raw,
+                        .uvs = .{ .nodal = uvs_raw },
                         .tex = texture_rgb,
                         .samp_cfg = samp_cfg.?,
                     } };
@@ -399,8 +399,8 @@ pub fn loadBenchmarkMeshInput(
             },
             .func_rgb => blk_f: {
                 const tex_case = tex_func_case.?;
-                const tex_func_uvs = if (tex_case.coord_mode == .uv)
-                    try loadNDArrayFromCSV(allocator, io, uv_path, 2, false)
+                const tex_func_uvs: ?feebee.UVInput = if (tex_case.coord_mode == .uv)
+                    .{ .nodal = try loadNDArrayFromCSV(allocator, io, uv_path, 2, false) }
                 else
                     null;
                 break :blk_f .{ .func_rgb = .{
@@ -453,13 +453,13 @@ pub fn loadBenchmarkMeshInput(
                 );
                 if (T == u8) {
                     break :blk_t .{ .tex_u8 = .{
-                        .uvs = uvs_raw,
+                        .uvs = .{ .nodal = uvs_raw },
                         .tex = texture_grey,
                         .samp_cfg = samp_cfg.?,
                     } };
                 } else if (T == u16) {
                     break :blk_t .{ .tex_u16 = .{
-                        .uvs = uvs_raw,
+                        .uvs = .{ .nodal = uvs_raw },
                         .tex = texture_grey,
                         .samp_cfg = samp_cfg.?,
                     } };
@@ -469,8 +469,8 @@ pub fn loadBenchmarkMeshInput(
             },
             .func => blk_f: {
                 const tex_case = tex_func_case.?;
-                const tex_func_uvs = if (tex_case.coord_mode == .uv)
-                    try loadNDArrayFromCSV(allocator, io, uv_path, 2, false)
+                const tex_func_uvs: ?feebee.UVInput = if (tex_case.coord_mode == .uv)
+                    .{ .nodal = try loadNDArrayFromCSV(allocator, io, uv_path, 2, false) }
                 else
                     null;
                 break :blk_f .{ .func = .{
@@ -494,7 +494,7 @@ pub fn loadBenchmarkMeshInput(
 
     return .{
         .mesh_type = mesh_type,
-        .normal_type = .none,
+        .normals = .none,
         .coords = sim_data.coords,
         .connect = sim_data.connect,
         .disp = null,

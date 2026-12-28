@@ -273,7 +273,7 @@ fn runGeomCase(
 
     const meshes = [_]feebee.MeshInput{.{
         .mesh_type = spec.elem_type,
-        .normal_type = .none,
+        .normals = .none,
         .coords = sim.coords,
         .connect = sim.connect,
         .shaders = .{
@@ -488,7 +488,7 @@ fn runBvhCrossover(
 
         const static_meshes = [_]internals.sceneprep.MeshStatic{.{
             .mesh_type = .tri3,
-            .normal_type = .none,
+            .normals = .none,
             .material = .unlit,
             .bvh = .classic,
             .coords_orig = coords,

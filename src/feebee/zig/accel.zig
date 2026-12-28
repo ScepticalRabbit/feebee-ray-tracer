@@ -248,7 +248,7 @@ pub fn buildAccelerationStructuresWithThreshold(
         const leaf_normals = try sceneprep.prepareNormalsForElemOrder(
             frame_alloc,
             mesh.mesh_type,
-            mesh.normal_type,
+            mesh.normals,
             &coords_frame,
             &mesh.connect,
             elem_order,
@@ -262,7 +262,7 @@ pub fn buildAccelerationStructuresWithThreshold(
         raw_blases[mm].attachFrameData(
             leaf_normals,
             shaders,
-            mesh.normal_type,
+            std.meta.activeTag(mesh.normals),
             mesh.material,
         );
 

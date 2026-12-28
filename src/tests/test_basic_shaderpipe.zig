@@ -286,7 +286,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
     @memset(tex_uvs.slice, 0.5);
     const tex_stages = [_]feebee.ShaderPipeStageInput{.{ .shader = .{
         .shader = .{ .tex_multi_f = .{
-            .uvs = tex_uvs,
+            .uvs = .{ .nodal = tex_uvs },
             .tex = mf_tex,
             .samp_cfg = .{ .sample = .nearest },
             .output_gain = 2.0,
@@ -414,7 +414,7 @@ pub fn run(allocator: std.mem.Allocator, io: std.Io) !void {
         } },
         .{ .shader = .{
             .shader = .{ .tex_u8 = .{
-                .uvs = prepared.uvs.array,
+                .uvs = .{ .nodal = prepared.uvs.array },
                 .tex = speckle,
                 .samp_cfg = .{ .sample = .linear, .mode = .direct },
                 .scaling = .{ .fixed = .{ 0.0, 255.0 } },

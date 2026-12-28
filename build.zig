@@ -245,6 +245,7 @@ pub fn build(b: *std.Build) void {
             .step_name = "demo06-dynamic-deformation",
             .description = "Run the multi-frame dynamic deformation demo",
             .source_path = "src/demo06_dynamic_deformation.zig",
+            .forward_args = true,
         },
         .{
             .step_name = "demo07-dof-stereo",
@@ -278,6 +279,7 @@ pub fn build(b: *std.Build) void {
         );
         demos_check_step.dependOn(&exe.step);
         const run_cmd = b.addRunArtifact(exe);
+        if (entry.forward_args) run_cmd.addPassthruArgs();
         if (demo_work_dir) |cwd| run_cmd.setCwd(.{ .cwd_relative = cwd });
         const run_step = b.step(entry.step_name, entry.description);
         run_step.dependOn(&run_cmd.step);

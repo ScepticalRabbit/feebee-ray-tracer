@@ -21,9 +21,13 @@ pub const cameraFromView = internals.benchio.cameraFromView;
 // Shared Luca top-level types
 pub const MeshType = luca.MeshType;
 pub const NormalType = luca.NormalType;
+pub const NormalInput = luca.NormalInput;
+pub const NormalConnect = luca.NormalConnect;
+pub const IndexTable = luca.IndexTable;
 pub const Coords = luca.Coords;
 pub const Connect = luca.Connect;
 pub const Field = luca.Field;
+pub const UVInput = luca.UVInput;
 pub const UVMap = luca.UVMap;
 pub const Rotation = luca.Rotation;
 

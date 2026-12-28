@@ -444,9 +444,9 @@ fn jsonMeshToInput(
     var connect = try luca.Connect.initAlloc(alloc, elems_num, nodes_per_elem);
     var disp_opt: ?luca.Field = null;
 
-    // Deduplicate identical vertices when node-averaged normals are requested on
-    // non-textured meshes so `luca.normals.calcVisAngleAvgNormals` sees shared nodes.
-    const dedup_nodes = normal_type.needsNodeAccumulation() and jm.surface_type == 0;
+    // Deduplicate identical vertices when node-averaged normals are requested
+    // so `luca.normals` sees shared nodes; UVs are supplied per element-local node.
+    const dedup_nodes = normal_type.needsNodeAccumulation();
 
     if (dedup_nodes) {
         var map = std.AutoHashMap(VertexKey, usize).init(alloc);
@@ -587,10 +587,13 @@ fn jsonMeshToInput(
     } else {
         const uvs_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ case_dir, jm.uvs_file.? });
         const raw_uvs = try readF64BinAsF(alloc, io, uvs_path);
-        var uv_arr = try lm.NDArray(F).initFlat(alloc, &.{ raw_nodes, 2 });
-        for (0..raw_nodes) |nn| {
-            uv_arr.set(&[_]usize{ nn, 0 }, raw_uvs[nn * 2 + 0]);
-            uv_arr.set(&[_]usize{ nn, 1 }, raw_uvs[nn * 2 + 1]);
+        var uv_arr = try lm.NDArray(F).initFlat(alloc, &.{ elems_num, nodes_per_elem, 2 });
+        for (0..elems_num) |ee| {
+            for (0..nodes_per_elem) |nn| {
+                const raw_idx = ee * nodes_per_elem + nn;
+                uv_arr.set(&[_]usize{ ee, nn, 0 }, raw_uvs[raw_idx * 2 + 0]);
+                uv_arr.set(&[_]usize{ ee, nn, 1 }, raw_uvs[raw_idx * 2 + 1]);
+            }
         }
 
         const tex_path = try std.fmt.allocPrint(
@@ -598,9 +601,13 @@ fn jsonMeshToInput(
             "{s}/{s}",
             .{ case_dir, jm.texture_file.? },
         );
-        const tex_f: luca.TexDataFix(F, 1) = if (std.mem.endsWith(u8, tex_path, ".bmp"))
-            try luca.imageio.loadBMP(F, 1, alloc, io, tex_path)
-        else blk: {
+        const tex_f: luca.TexDataFix(F, 1) = if (std.mem.endsWith(u8, tex_path, ".bmp")) blk: {
+            const tex = try luca.imageio.loadBMP(F, 1, alloc, io, tex_path);
+            for (tex.array.slice) |*val| {
+                val.* /= 255.0;
+            }
+            break :blk tex;
+        } else blk: {
             var legacy = try loadLegacyFIMG(alloc, io, tex_path);
             defer legacy.deinit(alloc);
             var tex = try luca.TexDataFix(F, 1).init(alloc, legacy.height, legacy.width);
@@ -616,7 +623,7 @@ fn jsonMeshToInput(
         };
 
         const tex_inp = luca.TexInput(luca.TexDataFix(F, 1)){
-            .uvs = uv_arr,
+            .uvs = .{ .elemental = uv_arr },
             .tex = tex_f,
             .samp_cfg = .{ .sample = tex_samp, .mode = .direct },
         };
@@ -635,9 +642,16 @@ fn jsonMeshToInput(
         };
     }
 
+    const normals_input: luca.NormalInput = switch (normal_type) {
+        .none => .none,
+        .exact => .exact,
+        .avg => .{ .avg = null },
+        .angle_avg => .{ .angle_avg = null },
+    };
+
     return .{
         .mesh_type = mesh_type,
-        .normal_type = normal_type,
+        .normals = normals_input,
         .coords = coords,
         .connect = connect,
         .disp = disp_opt,

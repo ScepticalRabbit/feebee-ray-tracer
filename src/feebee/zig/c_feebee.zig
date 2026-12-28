@@ -124,7 +124,7 @@ fn renderTriangles(
     var stages: [1]feebee.ShaderPipeStageInput = undefined;
     const mesh = feebee.MeshInput{
         .mesh_type = .tri3,
-        .normal_type = .none,
+        .normals = .none,
         .coords = coords,
         .connect = connect,
         .shaders = .{ .rgb_pipe = feebee.identityRGB(.{ .elem = .{ .field = field } }, &stages) },

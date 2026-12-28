@@ -43,7 +43,7 @@ pub fn run(init: std.process.Init, ray_cast: bool, output_dir: []const u8) !void
     var stage_buf: [1]feebee.ShaderPipeStageInput = undefined;
     const meshes = [_]feebee.MeshInput{.{
         .mesh_type = .tri3,
-        .normal_type = .none,
+        .normals = .none,
         .coords = coords,
         .connect = connect,
         .shaders = .{

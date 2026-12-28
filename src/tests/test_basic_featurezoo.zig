@@ -137,17 +137,17 @@ fn loadZooMesh(
     const temp = try sliceFieldToTwoFrames(allocator, raw_temp);
     const disp = try sliceFieldToTwoFrames(allocator, raw_disp);
 
-    const normal_type: feebee.NormalType = switch (case_index % 3) {
+    const normals: feebee.NormalInput = switch (case_index % 3) {
         0 => .none,
         1 => .exact,
-        else => .avg,
+        else => .{ .avg = null },
     };
 
     const gain = luca.imageops.getScaleMax(bits);
     const shaders: feebee.MeshShaderSetInput = if (C == 3) blk: {
         const pipe_source: feebee.PipeSourceInput = switch (case_index) {
             0, 2 => .{ .tex_rgb_u8 = .{
-                .uvs = uvs.array,
+                .uvs = .{ .nodal = uvs.array },
                 .tex = texture,
                 .samp_cfg = .{
                     .sample = if (case_index != 0) .linear else .cubic_catmull_rom,
@@ -191,7 +191,7 @@ fn loadZooMesh(
     } else blk: {
         const mono_shader: feebee.ShaderMonoInput = switch (case_index) {
             0, 2 => .{ .tex_u8 = .{
-                .uvs = uvs.array,
+                .uvs = .{ .nodal = uvs.array },
                 .tex = texture,
                 .samp_cfg = .{
                     .sample = if (case_index != 0) .linear else .cubic_catmull_rom,
@@ -229,7 +229,7 @@ fn loadZooMesh(
 
     return .{
         .mesh_type = case.mesh_type,
-        .normal_type = normal_type,
+        .normals = normals,
         .coords = sim.coords,
         .connect = sim.connect,
         .disp = if (case_index % 2 == 1) disp else null,

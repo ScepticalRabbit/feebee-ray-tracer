@@ -95,7 +95,7 @@ pub fn resolveMeshBvh(
 pub const MeshInput = struct {
     // Geometry (mirrors luca.MeshInput)
     mesh_type: luca.MeshType,
-    normal_type: luca.NormalType = .exact,
+    normals: luca.NormalInput = .exact,
     subtess_divs: ?u8 = null,
     coords: luca.Coords,
     connect: luca.Connect,
@@ -113,7 +113,7 @@ pub const MeshInput = struct {
     ) MeshInput {
         return .{
             .mesh_type = mesh.mesh_type,
-            .normal_type = mesh.normal_type,
+            .normals = mesh.normals,
             .subtess_divs = mesh.subtess_divs,
             .coords = mesh.coords,
             .connect = mesh.connect,
@@ -127,7 +127,7 @@ pub const MeshInput = struct {
     pub fn asLuca(self: MeshInput) luca.MeshInput {
         return .{
             .mesh_type = self.mesh_type,
-            .normal_type = self.normal_type,
+            .normals = self.normals,
             .subtess_divs = self.subtess_divs,
             .coords = self.coords,
             .connect = self.connect,

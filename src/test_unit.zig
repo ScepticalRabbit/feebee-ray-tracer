@@ -111,7 +111,7 @@ fn makeTriMesh(
 
     return .{
         .mesh_type = .tri3,
-        .normal_type = .none,
+        .normals = .none,
         .coords = coords,
         .connect = connect,
         .shaders = .{
@@ -532,7 +532,7 @@ test "parallel BVH build matches serial BVH bit-for-bit on large mesh" {
     var stage_buf: [1]feebee.ShaderPipeStageInput = undefined;
     const meshes = [_]feebee.MeshInput{.{
         .mesh_type = .tri3,
-        .normal_type = .none,
+        .normals = .none,
         .coords = coords,
         .connect = connect,
         .shaders = .{
@@ -748,7 +748,7 @@ test "ray_cast multifield, distortion, PSF, and ray_trace multifield rejection" 
 
     const meshes = [_]feebee.MeshInput{.{
         .mesh_type = .quad4,
-        .normal_type = .exact,
+        .normals = .exact,
         .coords = coords,
         .connect = connect,
         .shaders = .{
