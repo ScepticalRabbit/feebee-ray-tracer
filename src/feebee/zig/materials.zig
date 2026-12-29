@@ -6,7 +6,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
@@ -118,7 +118,7 @@ pub inline fn applyAbsorption(
     absorption: Vec3F,
     path_length: F,
 ) void {
-    const trans = lagomath.initVec3(
+    const trans = lm.initVec3(
         F,
         @exp(-absorption.vec[0] * path_length),
         @exp(-absorption.vec[1] * path_length),
@@ -174,13 +174,13 @@ pub fn shadeDiffuse(
     const sign: F = std.math.copysign(@as(F, 1.0), normal_shade.vec[2]);
     const a_val: F = -1.0 / (sign + normal_shade.vec[2]);
     const b_val: F = normal_shade.vec[0] * normal_shade.vec[1] * a_val;
-    const basis_1 = lagomath.initVec3(
+    const basis_1 = lm.initVec3(
         F,
         1.0 + sign * normal_shade.vec[0] * normal_shade.vec[0] * a_val,
         sign * b_val,
         -sign * normal_shade.vec[0],
     );
-    const basis_2 = lagomath.initVec3(
+    const basis_2 = lm.initVec3(
         F,
         b_val,
         sign + normal_shade.vec[1] * normal_shade.vec[1] * a_val,
@@ -279,17 +279,18 @@ pub fn shadeRefractive(
     var refracted_list = interior_list;
     var refracted_count = interior_count;
 
+    const refr_opts = hit.material.refractive;
     const ri_from = interiorTopRi(&interior_list, interior_count, scene_ri);
     var ri_to: F = scene_ri;
     if (object_type == .shell) {
-        ri_to = hit.refractive_index;
+        ri_to = refr_opts.refractive_index;
     } else {
         _ = interiorToggle(
             &refracted_list,
             &refracted_count,
             hit.hit_blas_idx,
-            hit.hit_blas_priority,
-            hit.refractive_index,
+            refr_opts.priority,
+            refr_opts.refractive_index,
             hit.face_color,
         );
         ri_to = interiorTopRi(&refracted_list, refracted_count, scene_ri);
@@ -362,10 +363,10 @@ pub fn shadeRefractive(
         const cos_shell_min: F = 0.01;
         if (cos_t_abs < cos_shell_min) {
             refracted_ray.origin = p_intersect.sub(normal_geo.mulScal(offset));
-            const path_in_slab = hit.thickness / cos_shell_min;
+            const path_in_slab = refr_opts.thickness / cos_shell_min;
             applyAbsorption(&next_color_refr, hit.face_color, path_in_slab);
         } else {
-            const path_in_slab = hit.thickness / cos_t_abs;
+            const path_in_slab = refr_opts.thickness / cos_t_abs;
             applyAbsorption(&next_color_refr, hit.face_color, path_in_slab);
             const exit_pt = p_intersect.add(in_slab_dir.mulScal(path_in_slab));
             refracted_ray.origin = exit_pt.sub(normal_geo.mulScal(offset));

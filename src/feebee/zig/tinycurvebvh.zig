@@ -10,16 +10,16 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
+const sceneprep = @import("sceneprep.zig");
 const bvh = @import("bvh.zig");
 const bvh_simd = @import("bvh_simd.zig");
-const parachunkexec = @import("parachunkexec.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 
 const AABB = bvh.AABB;
@@ -121,22 +121,20 @@ pub const Blas = struct {
     /// Single flat interleaved buffer of `Bvh4Node` + `Tri4Leaf` blocks for `tri3`.
     bvh4_flat: []align(64) [bvh4_block_bytes]u8 = &.{},
     leaf_ranges: []LeafRange,
-    /// Maps leaf-contiguous element position back to original mesh element index.
+    /// Maps leaf-contiguous element position back to original mesh element index
+    /// (empty when `bvh4_flat` is used, which indexes original elements directly).
     elem_order: []u32,
     leaf_coords: []F,
-    leaf_normals: []F,
-    leaf_attrs: []F,
+    /// Frame-arena nodal normals `[total_elems * 3 * nodes_per_elem]` (empty for `.none`/`.exact`).
+    leaf_normals: []F = &.{},
+    /// Frame-arena Luca shaders gathered in leaf-contiguous order.
+    shaders: luca.shadertypes.MeshShaderSetPrepared = .{},
     leaf_tri3_packs: []bvh_simd.Tri3LeafPack = &.{},
     leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{},
     bounding_box: AABB,
-    element_type: meshtypes.ElementType,
-    surface_type: types.SurfaceType,
-    material: types.MaterialType,
-    object_type: types.ObjectType,
-    priority: i32,
-    refractive_index: F,
-    thickness: F,
-    texture: types.Texture,
+    element_type: luca.MeshType,
+    normal_type: luca.NormalType = .exact,
+    material: types.Material = .unlit,
     blas_idx: i32,
     root_is_leaf: bool = false,
 
@@ -162,8 +160,6 @@ pub const Blas = struct {
         if (self.leaf_coords.len > 0) {
             alloc.free(self.leaf_coords);
         }
-        alloc.free(self.leaf_normals);
-        alloc.free(self.leaf_attrs);
         if (self.leaf_tri3_packs.len > 0) {
             alloc.free(self.leaf_tri3_packs);
         }
@@ -190,136 +186,24 @@ pub const Tlas = struct {
 // Public Entry-Point Functions
 // --------------------------------------------------------------------------------------
 
-pub fn buildAccelerationStructures(
-    outer_alloc: std.mem.Allocator,
-    scene: *const types.SceneDescriptor,
-    frame_idx: usize,
-) !Tlas {
-    return buildAccelerationStructuresWithExecutor(
-        outer_alloc,
-        null,
-        scene,
-        frame_idx,
-        .{},
-    );
-}
-
-pub fn buildAccelerationStructuresWithExecutor(
-    outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
-    scene: *const types.SceneDescriptor,
-    frame_idx: usize,
-    bvh_cfg: types.BvhConfig,
-) !Tlas {
-    return buildAccelerationStructuresWithThreshold(
-        outer_alloc,
-        chunk_exec,
-        scalingpolicy.bvh_parallel_elem_threshold,
-        scene,
-        frame_idx,
-        bvh_cfg,
-    );
-}
-
-pub fn buildAccelerationStructuresWithThreshold(
-    outer_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
-    min_parallel_elems: usize,
-    scene: *const types.SceneDescriptor,
-    frame_idx: usize,
-    bvh_cfg: types.BvhConfig,
-) !Tlas {
-    if (scene.meshes.len > bvh.max_bvh_primitives) {
-        return error.TooManyMeshes;
-    }
-    for (scene.meshes) |mesh| {
-        if (mesh.element_count > bvh.max_bvh_primitives) {
-            return error.TooManyElements;
-        }
-    }
-
-    var local_arena = std.heap.ArenaAllocator.init(outer_alloc);
-    defer local_arena.deinit();
-    const local_alloc = local_arena.allocator();
-
-    const mesh_count = scene.meshes.len;
-    const temp_blases = try local_alloc.alloc(Blas, mesh_count);
-    var built_count: usize = 0;
-    errdefer {
-        for (0..built_count) |ii| {
-            temp_blases[ii].deinit(outer_alloc);
-        }
-    }
-
-    const blas_aabbs = try local_alloc.alloc(AABB, mesh_count);
-    const blas_centroids = try local_alloc.alloc([3]F, mesh_count);
-    const blas_indices = try local_alloc.alloc(usize, mesh_count);
-
-    for (scene.meshes, 0..) |mesh, mm| {
-        temp_blases[mm] = try buildSingleBlas(
-            outer_alloc,
-            local_alloc,
-            chunk_exec,
-            min_parallel_elems,
-            &mesh,
-            frame_idx,
-            @intCast(mm),
-            bvh_cfg,
-        );
-        built_count += 1;
-        blas_aabbs[mm] = temp_blases[mm].bounding_box;
-        blas_centroids[mm] = computeBoxCentroid(blas_aabbs[mm]);
-        blas_indices[mm] = mm;
-    }
-
-    var tlas_nodes_list: std.ArrayList(bvh.TlasNode) = .empty;
-    defer tlas_nodes_list.deinit(local_alloc);
-
-    try buildTlasNodes(
-        local_alloc,
-        blas_centroids,
-        blas_aabbs,
-        blas_indices,
-        &tlas_nodes_list,
-    );
-
-    const blases = try outer_alloc.alloc(Blas, mesh_count);
-    errdefer outer_alloc.free(blases);
-    for (0..mesh_count) |ii| {
-        blases[ii] = temp_blases[blas_indices[ii]];
-    }
-
-    const tlas_nodes = try outer_alloc.dupe(bvh.TlasNode, tlas_nodes_list.items);
-    return .{
-        .tlas_nodes = tlas_nodes,
-        .blases = blases,
-    };
-}
-
 /// Refits an existing BLAS in-place for a deformed frame without reallocating tree nodes.
 pub fn refitBlas(
     blas: *Blas,
-    mesh: *const types.MeshDescriptor,
-    frame_idx: usize,
+    geom: *const sceneprep.MeshGeomFrame,
     bvh_cfg: types.BvhConfig,
 ) void {
-    const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const elem_count = geom.elem_count;
+    const nodes_per_elem = geom.mesh_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
-    const frame_coord_base = frame_idx * elem_count * coords_per_elem;
 
-    // Update leaf-contiguous coordinates and normals for the new frame.
+    // Update leaf-contiguous coordinates for the new frame.
     for (0..elem_count) |pos| {
         const orig_ee = blas.elem_order[pos];
-        const src_c = frame_coord_base + orig_ee * coords_per_elem;
+        const src_c = orig_ee * coords_per_elem;
         const dst_c = pos * coords_per_elem;
         @memcpy(
             blas.leaf_coords[dst_c .. dst_c + coords_per_elem],
-            mesh.coordinates[src_c .. src_c + coords_per_elem],
-        );
-        @memcpy(
-            blas.leaf_normals[dst_c .. dst_c + coords_per_elem],
-            mesh.normals[src_c .. src_c + coords_per_elem],
+            geom.elem_coords[src_c .. src_c + coords_per_elem],
         );
     }
 
@@ -334,7 +218,7 @@ pub fn refitBlas(
             for (0..node.elem_count) |kk| {
                 const pos = first + kk;
                 const elem_slice = blas.leaf_coords[pos * coords_per_elem ..][0..coords_per_elem];
-                const elem_box = computeElementAabb(mesh.element_type, elem_slice, bvh_cfg);
+                const elem_box = computeElementAabb(geom.mesh_type, elem_slice, bvh_cfg);
                 box.expandToIncludeAABB(elem_box);
             }
             node.bounding_box = box;
@@ -628,13 +512,13 @@ noinline fn traverseBvh4OctantTri3(
         const e2x_arr: [4]F = leaf.e2x;
         const e2y_arr: [4]F = leaf.e2y;
         const e2z_arr: [4]F = leaf.e2z;
-        const e1_win = lagomath.initVec3(
+        const e1_win = lm.initVec3(
             F,
             e1x_arr[hit_lane],
             e1y_arr[hit_lane],
             e1z_arr[hit_lane],
         );
-        const e2_win = lagomath.initVec3(
+        const e2_win = lm.initVec3(
             F,
             e2x_arr[hit_lane],
             e2y_arr[hit_lane],
@@ -643,7 +527,7 @@ noinline fn traverseBvh4OctantTri3(
         const w_win = 1.0 - hit_u - hit_v;
         best_hit.* = .{
             .t = t_cur,
-            .interp_coords = lagomath.initVec3(F, w_win, hit_u, hit_v),
+            .interp_coords = lm.initVec3(F, w_win, hit_u, hit_v),
             .geometric_normal = ray_mod.vec3Cross(e1_win, e2_win),
             .mesh_blas = blas,
             .elem_idx = leaf.elem_idx[hit_lane],
@@ -881,13 +765,13 @@ inline fn computeBoxCentroid(box: AABB) [3]F {
 }
 
 inline fn computeElementAabb(
-    elem_type: meshtypes.ElementType,
+    elem_type: luca.MeshType,
     elem_slice: []const F,
     bvh_cfg: types.BvhConfig,
 ) AABB {
     var box = AABB.initEmpty();
     switch (elem_type) {
-        .tri3 => {
+        .tri3, .tri3opt => {
             box.buildForElement(elem_slice, 3);
         },
         .quad4 => {
@@ -899,7 +783,7 @@ inline fn computeElementAabb(
                 AABB.buildForElementBezierSubdiv(et, &box, elem_slice, bvh_cfg.bezier_subdivs);
                 box.expand(0.0, buildconfig.tol.aabb_min_buffer);
             } else {
-                box.buildForElement(elem_slice, comptime et.nodesPerElem());
+                box.buildForElement(elem_slice, comptime et.getNodesNum());
                 box.expand(0.1, buildconfig.tol.aabb_min_buffer);
             }
         },
@@ -923,7 +807,7 @@ fn computeElementCentroid(
 }
 
 fn initElementsComptime(
-    comptime elem_type: meshtypes.ElementType,
+    comptime elem_type: luca.MeshType,
     comptime strat: types.HighOrdAabbStrat,
     bezier_subdivs: u8,
     coords: []const F,
@@ -934,10 +818,10 @@ fn initElementsComptime(
     elem_centroids: [][3]F,
     elem_indices: []usize,
 ) AABB {
-    const nodes_per_elem = comptime elem_type.nodesPerElem();
+    const nodes_per_elem = comptime elem_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
     const is_high_order = comptime switch (elem_type) {
-        .tri3, .quad4 => false,
+        .tri3, .tri3opt, .quad4 => false,
         .tri6, .quad8, .quad9 => true,
     };
     const rel_buffer: F = if (is_high_order and strat == .expand) 0.1 else 0.0;
@@ -968,7 +852,7 @@ fn initElementsComptime(
 }
 
 fn initElementsRange(
-    elem_type: meshtypes.ElementType,
+    elem_type: luca.MeshType,
     bvh_cfg: types.BvhConfig,
     coords: []const F,
     frame_coord_base: usize,
@@ -1400,7 +1284,7 @@ fn buildSubtreeBinnedSah(
 /// builds mini-trees in parallel, then merges mini-tree roots under a top SAH tree.
 fn buildBonsaiParallel(
     local_alloc: std.mem.Allocator,
-    chunk_exec: *parachunkexec.ParaChunkExecutor,
+    chunk_exec: *luca.parachunkexec.ParaChunkExecutor,
     centroids: []const [3]F,
     aabbs: []const AABB,
     indices: []usize,
@@ -1528,7 +1412,7 @@ fn buildBonsaiParallel(
         .mini_trees = mini_trees,
         .max_leaf_elems = max_leaf_elems,
     };
-    parachunkexec.runDynRange(
+    luca.parachunkexec.runDynRange(
         chunk_exec,
         @ptrCast(&mini_ctx),
         MiniBuildAdapter.run,
@@ -2362,27 +2246,25 @@ fn buildFlatTri3Buffer(
 pub fn buildSingleBlas(
     outer_alloc: std.mem.Allocator,
     local_alloc: std.mem.Allocator,
-    chunk_exec: ?*parachunkexec.ParaChunkExecutor,
+    chunk_exec: ?*luca.parachunkexec.ParaChunkExecutor,
     min_parallel_elems: usize,
-    mesh: *const types.MeshDescriptor,
-    frame_idx: usize,
+    geom: *const sceneprep.MeshGeomFrame,
     blas_idx: i32,
     bvh_cfg: types.BvhConfig,
 ) !Blas {
-    const elem_count = mesh.element_count;
-    const nodes_per_elem = mesh.element_type.nodesPerElem();
+    const elem_count = geom.elem_count;
+    const nodes_per_elem = geom.mesh_type.getNodesNum();
     const coords_per_elem = nodes_per_elem * types.node_coords_dim;
-    const frame_coord_base = frame_idx * elem_count * coords_per_elem;
 
     const elem_aabbs = try local_alloc.alloc(AABB, elem_count);
     const elem_centroids = try local_alloc.alloc([3]F, elem_count);
     const elem_indices = try local_alloc.alloc(usize, elem_count);
 
     const mesh_aabb = initElementsRange(
-        mesh.element_type,
+        geom.mesh_type,
         bvh_cfg,
-        mesh.coordinates,
-        frame_coord_base,
+        geom.elem_coords,
+        0,
         0,
         elem_count,
         elem_aabbs,
@@ -2397,8 +2279,8 @@ pub fn buildSingleBlas(
         chunk_exec.?.workers_num > 1 and
         elem_count >= min_parallel_elems;
 
-    const max_leaf_elems: usize = switch (mesh.element_type) {
-        .tri3 => 1,
+    const max_leaf_elems: usize = switch (geom.mesh_type) {
+        .tri3, .tri3opt => 1,
         .quad4 => types.max_elements_per_leaf,
         .tri6, .quad8, .quad9 => 2,
     };
@@ -2428,15 +2310,15 @@ pub fn buildSingleBlas(
     }
 
     // Phase 2: SAH treelet optimization for non-tri3 (tri3 matches TinyBVH default build).
-    if (mesh.element_type != .tri3) {
+    if (geom.mesh_type != .tri3) {
         optimizeBinaryTree(bin_nodes_list.items, 2);
     }
 
     var bvh4_list: std.ArrayList(Bvh4Node) = .empty;
     var bvh4_bin_ch_list: std.ArrayList([4]u32) = .empty;
     var leaf_ranges_list: std.ArrayList(LeafRange) = .empty;
-    const leaf_prim_limit: u32 = if (mesh.element_type.isCurved()) 2 else 4;
-    const l_quads = !mesh.element_type.isCurved();
+    const leaf_prim_limit: u32 = if (geom.mesh_type.isCurved()) 2 else 4;
+    const l_quads = !geom.mesh_type.isCurved();
     const root_is_leaf = try collapseToBvh4(
         local_alloc,
         bin_nodes_list.items,
@@ -2450,14 +2332,14 @@ pub fn buildSingleBlas(
     const bvh4_node_count = bvh4_list.items.len;
     var bvh4_flat: []align(64) [bvh4_block_bytes]u8 = &.{};
     errdefer if (bvh4_flat.len > 0) outer_alloc.free(bvh4_flat);
-    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and !root_is_leaf) {
+    if (buildconfig.simd_leaf != .off and geom.mesh_type == .tri3 and !root_is_leaf) {
         bvh4_flat = try buildFlatTri3Buffer(
             outer_alloc,
             local_alloc,
             bvh4_list.items,
             leaf_ranges_list.items,
-            mesh.coordinates,
-            frame_coord_base,
+            geom.elem_coords,
+            0,
             elem_indices,
         );
     }
@@ -2478,71 +2360,30 @@ pub fn buildSingleBlas(
         leaf_ranges = try outer_alloc.dupe(LeafRange, leaf_ranges_list.items);
     }
 
-    const attr_stride: usize = switch (mesh.surface_type) {
-        .solid_color => 3,
-        .texture => nodes_per_elem * types.uv_coords_dim,
-    };
-    const frame_attr_base: usize = switch (mesh.surface_type) {
-        .solid_color => frame_idx * elem_count * 3,
-        .texture => 0,
-    };
-    const src_attrs: []const F = switch (mesh.surface_type) {
-        .solid_color => mesh.colors,
-        .texture => mesh.uvs,
-    };
-
     var elem_order: []u32 = &.{};
     errdefer if (elem_order.len > 0) outer_alloc.free(elem_order);
     var leaf_coords: []F = &.{};
     errdefer if (leaf_coords.len > 0) outer_alloc.free(leaf_coords);
-    var leaf_normals: []F = &.{};
-    errdefer if (leaf_normals.len > 0) outer_alloc.free(leaf_normals);
-    var leaf_attrs: []F = &.{};
-    errdefer if (leaf_attrs.len > 0) outer_alloc.free(leaf_attrs);
 
-    if (bvh4_flat.len > 0) {
-        // Flat Tri4Leaf stores original element indices: contiguous copy, zero scatter.
-        const coord_len = elem_count * coords_per_elem;
-        leaf_normals = try outer_alloc.dupe(
-            F,
-            mesh.normals[frame_coord_base .. frame_coord_base + coord_len],
-        );
-        const attr_len = elem_count * attr_stride;
-        leaf_attrs = try outer_alloc.dupe(
-            F,
-            src_attrs[frame_attr_base .. frame_attr_base + attr_len],
-        );
-    } else {
+    if (bvh4_flat.len == 0) {
         elem_order = try outer_alloc.alloc(u32, elem_count);
         leaf_coords = try outer_alloc.alloc(F, elem_count * coords_per_elem);
-        leaf_normals = try outer_alloc.alloc(F, elem_count * coords_per_elem);
-        leaf_attrs = try outer_alloc.alloc(F, elem_count * attr_stride);
 
         for (0..elem_count) |pos| {
             const orig_ee = elem_indices[pos];
             elem_order[pos] = @intCast(orig_ee);
-            const src_c = frame_coord_base + orig_ee * coords_per_elem;
+            const src_c = orig_ee * coords_per_elem;
             const dst_c = pos * coords_per_elem;
             @memcpy(
                 leaf_coords[dst_c .. dst_c + coords_per_elem],
-                mesh.coordinates[src_c .. src_c + coords_per_elem],
-            );
-            @memcpy(
-                leaf_normals[dst_c .. dst_c + coords_per_elem],
-                mesh.normals[src_c .. src_c + coords_per_elem],
-            );
-            const src_a = frame_attr_base + orig_ee * attr_stride;
-            const dst_a = pos * attr_stride;
-            @memcpy(
-                leaf_attrs[dst_a .. dst_a + attr_stride],
-                src_attrs[src_a .. src_a + attr_stride],
+                geom.elem_coords[src_c .. src_c + coords_per_elem],
             );
         }
     }
 
     var leaf_tri3_packs: []bvh_simd.Tri3LeafPack = &.{};
     var leaf_quad4_packs: []bvh_simd.Quad4LeafPack = &.{};
-    if (buildconfig.simd_leaf != .off and mesh.element_type == .tri3 and bvh4_flat.len == 0) {
+    if (buildconfig.simd_leaf != .off and geom.mesh_type == .tri3 and bvh4_flat.len == 0) {
         var total_packs: usize = 0;
         for (leaf_ranges) |*range| {
             range.pack_first = @intCast(total_packs);
@@ -2552,16 +2393,16 @@ pub fn buildSingleBlas(
         for (leaf_ranges) |range| {
             const p_cnt = bvh_simd.packsForLeaf(range.elem_count);
             bvh_simd.packTri3Leaf(
-                mesh.coordinates,
+                geom.elem_coords,
                 elem_indices,
-                frame_coord_base,
+                0,
                 range.first_elem,
                 range.elem_count,
                 range.first_elem,
                 leaf_tri3_packs[range.pack_first .. range.pack_first + p_cnt],
             );
         }
-    } else if (buildconfig.simd_leaf != .off and mesh.element_type == .quad4) {
+    } else if (buildconfig.simd_leaf != .off and geom.mesh_type == .quad4) {
         var total_packs: usize = 0;
         for (leaf_ranges) |*range| {
             range.pack_first = @intCast(total_packs);
@@ -2571,9 +2412,9 @@ pub fn buildSingleBlas(
         for (leaf_ranges) |range| {
             const p_cnt = bvh_simd.packsForLeaf(range.elem_count);
             bvh_simd.packQuad4Leaf(
-                mesh.coordinates,
+                geom.elem_coords,
                 elem_indices,
-                frame_coord_base,
+                0,
                 range.first_elem,
                 range.elem_count,
                 range.first_elem,
@@ -2591,19 +2432,10 @@ pub fn buildSingleBlas(
         .leaf_ranges = leaf_ranges,
         .elem_order = elem_order,
         .leaf_coords = leaf_coords,
-        .leaf_normals = leaf_normals,
-        .leaf_attrs = leaf_attrs,
         .leaf_tri3_packs = leaf_tri3_packs,
         .leaf_quad4_packs = leaf_quad4_packs,
         .bounding_box = mesh_aabb,
-        .element_type = mesh.element_type,
-        .surface_type = mesh.surface_type,
-        .material = mesh.material,
-        .object_type = mesh.object_type,
-        .priority = mesh.priority,
-        .refractive_index = mesh.refractive_index,
-        .thickness = mesh.thickness,
-        .texture = mesh.texture,
+        .element_type = geom.mesh_type,
         .blas_idx = blas_idx,
         .root_is_leaf = root_is_leaf,
     };

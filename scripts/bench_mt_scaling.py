@@ -45,7 +45,7 @@ SCENES_DIR = REPO_ROOT / "out" / "perf_vs_cpp" / "scenes"
 GOLD_DIR = REPO_ROOT / "out" / "perf_vs_cpp" / "gold"
 OUT_DIR = REPO_ROOT / "out" / "perf_mt"
 ZIG_BENCH_PERF = REPO_ROOT / "zig-out" / "bin" / "bench-perf"
-ZIG_BENCH_GEOM = REPO_ROOT / "zig-out" / "bin" / "bench-geom"
+ZIG_BENCH_GEOM = REPO_ROOT / "zig-out" / "bin" / "bench-bvh"
 
 DEFAULT_THREADS = [1, 2, 4, 6, 8]
 PHYSICAL_CORES = 8

@@ -103,7 +103,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--skip-build",
         action="store_true",
-        help="Skip building zig-out/bin/bench-geom",
+        help="Skip building zig-out/bin/bench-bvh",
     )
     parser.add_argument(
         "--optimize",
@@ -120,12 +120,12 @@ def main() -> int:
     if not args.skip_build:
         build_cmd = [
             "./zigdev.sh",
-            "install-bench-geom",
+            "install-bench-bvh",
             f"-Doptimize={args.optimize}",
         ]
         subprocess.run(build_cmd, cwd=repo_root, check=True)
 
-    bench_bin = repo_root / "zig-out" / "bin" / "bench-geom"
+    bench_bin = repo_root / "zig-out" / "bin" / "bench-bvh"
     for suffix in SPHERE_SIZES:
         print("=" * 72)
         print(

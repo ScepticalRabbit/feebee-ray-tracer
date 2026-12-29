@@ -1,10 +1,8 @@
 name: Zig Tests
 
 on:
-  push:
-    branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -12,38 +10,190 @@ concurrency:
 
 jobs:
   build_and_test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+    # Allow generous timeouts, especially for serial macOS runs (Zig + editable deps + Python).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || matrix.os == 'ubuntu-latest' && 90 || 60 }}
 
     steps:
-      - name: Checkout feebee-ray-tracer
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
       - name: Zig Setup
         uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
 
-      - name: Check Zig formatting
+      - name: Check Zig formatting (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: zig fmt --check build.zig build.zig.zon src
 
-      - name: Compile all Zig demos (f64 and f32)
-        run: |
-          zig build demos-check -Doptimize=Debug -Dprecision=f64
-          zig build demos-check -Doptimize=Debug -Dprecision=f32
+      - name: Build Python shared library
+        run: zig build python-library -Doptimize=ReleaseFast --summary all
 
-      - name: Run unit tests (f64 and f32)
+      - name: Compile all Zig demos (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          zig build test-unit -Doptimize=Debug -Dprecision=f64
-          zig build test-unit -Doptimize=Debug -Dprecision=f32
+          zig build demos-check -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+          zig build demos-check -Doptimize=Debug -Dprecision=f32 -Dsimd=on
+          zig build demos-check -Doptimize=Debug -Dprecision=f32 -Dsimd=off
+
+      - name: Run unit tests (f64)
+        run: zig build test-unit -Doptimize=Debug -Dprecision=f64
+
+      - name: Run unit tests (f32, Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: zig build test-unit -Doptimize=Debug -Dprecision=f32
 
       - name: Run fast C++ parity suite (ReleaseSafe, f64)
         run: zig build test-fast -Doptimize=ReleaseSafe -Dprecision=f64
 
-      - name: Run full C++ parity suite (ReleaseSafe, f64)
+      - name: Run full C++ parity suite (ReleaseSafe, f64, Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: zig build test-full -Doptimize=ReleaseSafe -Dprecision=f64
 
-      - name: Run quickstart demo smoke check
+      - name: Run quickstart demo smoke check (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           zig build demo00-quickstart -Doptimize=Debug
           test -f out/demo00_quickstart/rtimage_0_cam0.bmp
+
+      - name: Check Windows benchmark executables
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          zig build install-bench-bins -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($bench in 'fullraster', 'geom') {
+            $exe = "zig-out/bin/bench_${bench}_f64_simd.exe"
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+              throw "Missing benchmark: $exe"
+            }
+          }
+
+      # Everything below runs serially on the single macOS runner to avoid fan-out.
+      - name: Checkout sibling luca-render for editable check (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/luca-render
+          ref: v2026.12.2
+          path: _editable/luca-render
+
+      - name: Checkout sibling lagomath for editable check (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/lagomath
+          ref: v2026.12.1
+          path: _editable/lagomath
+
+      - name: Check direct sibling overrides (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          zig build --fork=_editable/lagomath --fork=_editable/luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+          rm -rf _editable
+
+      - name: Python setup (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Python install build tools and test dependencies (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python -m pip install --upgrade pip build pytest
+
+      - name: Python build distribution packages (macOS)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          rm -rf dist
+          python -m build
+
+      - name: Python install built wheel (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python -m pip install --force-reinstall dist/*.whl
+
+      - name: Smoke test installed wheel import (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python -I -c "import feebee; import feebee.cython.feebee"
+
+      - name: Python run parity test suite (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python -m pytest --pyargs feebee.pytests -s
+
+  pinned-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Use clean Zig dependency caches
+        shell: bash
+        run: |
+          echo "ZIG_LOCAL_PKG_DIR=$RUNNER_TEMP/feebee-pinned-packages" >> "$GITHUB_ENV"
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/feebee-pinned-cache" >> "$GITHUB_ENV"
+      - name: Enforce the dependency direction
+        shell: bash
+        run: |
+          if git grep -nE '(^[[:space:]]*\.lagomath[[:space:]]*=|@import\("lagomath"\)|\.(dependency|addImport)\("lagomath")' -- build.zig build.zig.zon src; then
+            echo 'Feebee must access Lagomath through Luca.'
+            exit 1
+          fi
+      - run: zig build python-library -Doptimize=Debug
+      - run: zig build test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+
+  editable-dependencies:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS editable dependency check runs serially in build_and_test.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: feebee-ray-tracer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: feebee-ray-tracer
+      - uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/luca-render
+          ref: v2026.12.2
+          path: luca-render
+      - uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/lagomath
+          ref: v2026.12.1
+          path: lagomath
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Check the Linux shortcut and argument forwarding
+        if: matrix.os == 'ubuntu-latest'
+        run: ./zigdev.sh test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+      - name: Check direct sibling overrides
+        if: matrix.os != 'ubuntu-latest'
+        run: zig build --fork=../lagomath --fork=../luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+      - name: Check the transitive override and missing checkout
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          printf '\ncomptime { @compileError("Feebee editable Lagomath sentinel"); }\n' >> ../lagomath/src/lagomath.zig
+          if ./zigdev.sh test-unit > "$RUNNER_TEMP/fork.log" 2>&1; then
+            echo 'The build did not see the Lagomath override.'
+            exit 1
+          fi
+          grep -F 'error: Feebee editable Lagomath sentinel' "$RUNNER_TEMP/fork.log"
+          mv ../lagomath ../lagomath-unavailable
+          if ./zigdev.sh test-unit > "$RUNNER_TEMP/missing.log" 2>&1; then
+            echo 'The shortcut accepted a missing checkout.'
+            exit 1
+          fi
+          grep -F 'Missing local dependency: ../lagomath/build.zig.zon' "$RUNNER_TEMP/missing.log"

@@ -7,80 +7,90 @@
 const std = @import("std");
 const feebee = @import("feebee");
 const F = feebee.F;
-const lagomath = feebee.lagomath;
 
 pub fn main(init: std.process.Init) !void {
+    try run(init, false, "out/demo00_quickstart");
+}
+
+pub fn run(init: std.process.Init, ray_cast: bool, output_dir: []const u8) !void {
     const outer_alloc = init.gpa;
     const io = init.io;
 
-    const coords = [_]F{
-        -1.0, -1.0, 0.0,
-        1.0,  -1.0, 0.0,
-        0.0,  1.0,  0.0,
-    };
-    const normals = [_]F{
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-    };
-    const colors = [_]F{ 0.25, 0.42, 0.62 };
+    var coords = try feebee.Coords.initAlloc(outer_alloc, 3);
+    defer coords.deinit(outer_alloc);
+    coords.mat.set(0, 0, -1.0);
+    coords.mat.set(0, 1, -1.0);
+    coords.mat.set(0, 2, 0.0);
+    coords.mat.set(1, 0, 1.0);
+    coords.mat.set(1, 1, -1.0);
+    coords.mat.set(1, 2, 0.0);
+    coords.mat.set(2, 0, 0.0);
+    coords.mat.set(2, 1, 1.0);
+    coords.mat.set(2, 2, 0.0);
 
-    const meshes = [_]feebee.MeshDescriptor{.{
-        .element_count = 1,
-        .element_type = .tri3,
-        .surface_type = .solid_color,
+    var connect = try feebee.Connect.initAlloc(outer_alloc, 1, 3);
+    defer connect.deinit(outer_alloc);
+    connect.table.set(0, 0, 0);
+    connect.table.set(0, 1, 1);
+    connect.table.set(0, 2, 2);
+
+    var color_field = try feebee.Field.initAlloc(outer_alloc, 1, 1, 3);
+    defer color_field.deinit(outer_alloc);
+    color_field.array.set(&[_]usize{ 0, 0, 0 }, 0.25);
+    color_field.array.set(&[_]usize{ 0, 0, 1 }, 0.42);
+    color_field.array.set(&[_]usize{ 0, 0, 2 }, 0.62);
+
+    var stage_buf: [1]feebee.ShaderPipeStageInput = undefined;
+    const meshes = [_]feebee.MeshInput{.{
+        .mesh_type = .tri3,
+        .normals = .none,
+        .coords = coords,
+        .connect = connect,
+        .shaders = .{
+            .rgb_pipe = feebee.identityRGB(
+                .{ .elem = .{ .field = color_field } },
+                &stage_buf,
+            ),
+        },
         .material = .unlit,
-        .object_type = .solid,
-        .coordinates = &coords,
-        .normals = &normals,
-        .colors = &colors,
     }};
 
-    const width: usize = 320;
-    const height: usize = 240;
-    const camera = try feebee.CameraDescriptor.fromView(
-        width,
-        height,
-        lagomath.initVec3(F, 0.0, 0.0, 3.0),
-        lagomath.initVec3(F, 0.0, 0.0, 0.0),
+    var camera = try feebee.cameraFromView(
+        320,
+        240,
+        feebee.initVec3(F, 0.0, 0.0, 3.0),
+        feebee.initVec3(F, 0.0, 0.0, 0.0),
         45.0,
         0.0,
         0.0,
+        .rgb,
+        if (ray_cast) .{ .ray_cast = .{
+            .background_value = 0.1,
+        } } else .{
+            .ray_trace = .{
+                .samples = 4,
+                .min_samples = 4,
+                .max_depth = 1,
+                .background_color = feebee.initVec3(F, 0.1, 0.12, 0.15),
+            },
+        },
     );
-    const cameras = [_]feebee.CameraDescriptor{camera};
-
-    const scene = feebee.SceneDescriptor{
-        .meshes = &meshes,
-        .cameras = &cameras,
-        .frame_count = 1,
-        .refractive_index = 1.0003,
+    camera.output_files = &.{
+        .{ .format = .bmp, .file_bits = 8, .scaling = .{ .fixed = .{ 0.0, 1.0 } } },
     };
+    const cameras = [_]feebee.CameraInput{camera};
+
     const config = feebee.RenderConfig{
-        .image_height = height,
-        .image_width = width,
-        .samples = 4,
-        .min_samples = 4,
-        .shading = .flat,
-        .max_depth = 1,
-        .background_color = lagomath.initVec3(F, 0.1, 0.12, 0.15),
+        .save_strategy = .disk,
+        .ambient_refractive_index = 1.0003,
     };
 
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, "out/demo00_quickstart");
-    var out_dir = try cwd.openDir(io, "out/demo00_quickstart", .{});
-    defer out_dir.close(io);
-
-    try feebee.renderScene(
+    _ = try feebee.render(
         outer_alloc,
         io,
-        &scene,
-        &config,
-        .{
-            .out_dir = out_dir,
-            .format = .bmp_24bit,
-            .bit_depth = .bit_8,
-            .channel_count = .rgb,
-        },
-        null,
+        &cameras,
+        &meshes,
+        config,
+        output_dir,
     );
 }

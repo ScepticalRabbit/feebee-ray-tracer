@@ -13,8 +13,7 @@ pub fn main(init: std.process.Init) !void {
         init.io,
         "data/fast/ex3a_basic_fast",
         "out/demo01_basic_scene",
-        .bmp_24bit,
-        .bit_8,
+        .{ .format = .bmp, .file_bits = 8, .scaling = .{ .fixed = .{ 0.0, 1.0 } } },
         .rgb,
     );
 }

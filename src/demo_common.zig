@@ -5,6 +5,7 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
+const internals = @import("feebee_internal");
 const feebee = @import("feebee");
 
 pub fn runExportedDemo(
@@ -12,29 +13,27 @@ pub fn runExportedDemo(
     io: std.Io,
     case_dir: []const u8,
     out_dir_path: []const u8,
-    format: feebee.OutputFormat,
-    bit_depth: feebee.BitDepth,
-    channel_count: feebee.ChannelCount,
+    save_opts: feebee.ImageSaveOpts,
+    render_format: feebee.RenderFormat,
 ) !void {
-    var loaded = try feebee.benchio.loadBenchScene(outer_alloc, io, case_dir);
+    var loaded = try internals.benchio.loadBenchScene(outer_alloc, io, case_dir);
     defer loaded.deinit();
 
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(io, out_dir_path);
-    var out_dir = try cwd.openDir(io, out_dir_path, .{});
-    defer out_dir.close(io);
+    const save_slice = [_]feebee.ImageSaveOpts{save_opts};
+    for (loaded.cameras) |*cam| {
+        cam.render_format = render_format;
+        cam.output_files = &save_slice;
+    }
 
-    try feebee.renderScene(
+    var config = loaded.config;
+    config.save_strategy = .disk;
+
+    _ = try feebee.render(
         outer_alloc,
         io,
-        &loaded.scene,
-        &loaded.config,
-        .{
-            .out_dir = out_dir,
-            .format = format,
-            .bit_depth = bit_depth,
-            .channel_count = channel_count,
-        },
-        null,
+        loaded.cameras,
+        loaded.meshes,
+        config,
+        out_dir_path,
     );
 }

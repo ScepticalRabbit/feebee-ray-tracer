@@ -72,49 +72,77 @@ pub fn build(b: *std.Build) void {
             "simd-bvh-build",
             "BVH construction SIMD: off or on",
         ) orelse defaults.simd_bvh_build,
+        .enable_tinybvh = b.option(
+            bool,
+            "enable-tinybvh",
+            "Enable vendored TinyBVH C++ backend (Zig-only; excluded from Python wheels)",
+        ) orelse defaults.enable_tinybvh,
     };
 
     const build_options_module = createBuildOptionsModule(b, options);
     const luca_module = lucaModule(b, target, optimize, options);
-    const lagomath_module = luca_module.import_table.get("lagomath").?;
 
-    const tinybvh_mod = b.createModule(.{
-        .target = target,
-        .optimize = optimize,
-        .link_libcpp = true,
-    });
-    tinybvh_mod.addIncludePath(b.path("vendor/tinybvh"));
-    const cpp_flags: []const []const u8 = if (target.result.cpu.arch == .x86_64)
-        &.{ "-std=c++17", "-mavx2", "-mfma" }
-    else
-        &.{"-std=c++17"};
-    tinybvh_mod.addCSourceFile(.{
-        .file = b.path("vendor/tinybvh/tiny_bvh_c.cpp"),
-        .flags = cpp_flags,
-    });
-    const tinybvh_lib = b.addLibrary(.{
-        .linkage = .static,
-        .name = "tinybvh_c",
-        .root_module = tinybvh_mod,
-    });
-    const tinybvh_c_hdr = b.addTranslateC(.{
-        .root_source_file = b.path("vendor/tinybvh/tiny_bvh_c.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-
+    const internals = createInternalsModule(
+        b,
+        target,
+        optimize,
+        build_options_module,
+        luca_module,
+        options.enable_tinybvh,
+    );
     const feebee_module = b.addModule("feebee", .{
         .root_source_file = b.path("src/feebee/zig/feebee.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "feebee_internal", .module = internals }},
+    });
+
+    // Python wheels always build pure Zig (no vendored TinyBVH C++ backend).
+    var python_options = options;
+    python_options.enable_tinybvh = false;
+    const python_build_options = createBuildOptionsModule(b, python_options);
+    const python_internals = createInternalsModule(
+        b,
+        target,
+        optimize,
+        python_build_options,
+        luca_module,
+        false,
+    );
+    const python_feebee_module = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/feebee.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "feebee_internal", .module = python_internals }},
+    });
+
+    const abi_module = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/c_feebee.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .pic = true,
+        .strip = strip,
         .imports = &.{
-            .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "luca", .module = luca_module },
-            .{ .name = "lagomath", .module = lagomath_module },
-            .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
+            .{ .name = "feebee", .module = python_feebee_module },
+            .{ .name = "feebee_internal", .module = python_internals },
         },
     });
-    feebee_module.linkLibrary(tinybvh_lib);
+    const python_lib = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = "c_feebee",
+        .root_module = abi_module,
+    });
+    python_lib.install_name = "@rpath/libc_feebee.dylib";
+    const python_install = b.addInstallArtifact(python_lib, .{
+        .dest_dir = .{ .override = .prefix },
+        .implib_dir = if (target.result.os.tag == .windows)
+            .{ .override = .prefix }
+        else
+            .disabled,
+    });
+    b.step("python-library", "Build Feebee's Python shared library")
+        .dependOn(&python_install.step);
 
     const tests = [_]TestEntry{
         .{
@@ -132,6 +160,16 @@ pub fn build(b: *std.Build) void {
             .description = "Run full-resolution C++ Feebee parity suite",
             .source_path = "src/test_full_parity.zig",
         },
+        .{
+            .step_name = "test-basic",
+            .description = "Run Riley-equivalent basic .ray_cast test suite",
+            .source_path = "src/test_basic.zig",
+        },
+        .{
+            .step_name = "test-verif",
+            .description = "Run Riley-equivalent analytic .ray_cast verification suite",
+            .source_path = "src/test_verif.zig",
+        },
     };
 
     const all_tests_step = b.step("test", "Run default test suite");
@@ -143,13 +181,30 @@ pub fn build(b: *std.Build) void {
             optimize,
             strip,
             build_options_module,
-            lagomath_module,
             feebee_module,
             entry,
         );
         test_step.dependOn(&test_run.step);
         all_tests_step.dependOn(&test_run.step);
     }
+
+    const gen_basic_gold = createDemoExe(
+        b,
+        target,
+        optimize,
+        strip,
+        build_options_module,
+        feebee_module,
+        .{
+            .step_name = "gen-gold-basic",
+            .description = "Generate Feebee basic FIMG and TIFF references",
+            .source_path = "src/gen_gold_basic.zig",
+        },
+    );
+    const gen_basic_gold_run = b.addRunArtifact(gen_basic_gold);
+    gen_basic_gold_run.addPassthruArgs();
+    b.step("gen-gold-basic", "Generate Feebee basic FIMG and TIFF references")
+        .dependOn(&gen_basic_gold_run.step);
 
     const demos = [_]RunEntry{
         .{
@@ -186,13 +241,24 @@ pub fn build(b: *std.Build) void {
             .step_name = "demo06-dynamic-deformation",
             .description = "Run the multi-frame dynamic deformation demo",
             .source_path = "src/demo06_dynamic_deformation.zig",
+            .forward_args = true,
         },
         .{
             .step_name = "demo07-dof-stereo",
             .description = "Run the stereo and thin-lens depth-of-field demo",
             .source_path = "src/demo07_dof_stereo.zig",
         },
+        .{
+            .step_name = "demo08-ray-cast",
+            .description = "Run the triangle ray-casting demo",
+            .source_path = "src/demo08_ray_cast.zig",
+        },
     };
+    const demo_work_dir = b.option(
+        []const u8,
+        "demo-work-dir",
+        "Set the working directory for Zig demos",
+    );
     const demos_check_step = b.step(
         "demos-check",
         "Compile all Zig demo executables without running them",
@@ -204,12 +270,13 @@ pub fn build(b: *std.Build) void {
             optimize,
             strip,
             build_options_module,
-            lagomath_module,
             feebee_module,
             entry,
         );
         demos_check_step.dependOn(&exe.step);
         const run_cmd = b.addRunArtifact(exe);
+        if (entry.forward_args) run_cmd.addPassthruArgs();
+        if (demo_work_dir) |cwd| run_cmd.setCwd(.{ .cwd_relative = cwd });
         const run_step = b.step(entry.step_name, entry.description);
         run_step.dependOn(&run_cmd.step);
     }
@@ -220,7 +287,6 @@ pub fn build(b: *std.Build) void {
         optimize,
         strip,
         build_options_module,
-        lagomath_module,
         feebee_module,
         .{
             .step_name = "bench-perf",
@@ -232,26 +298,74 @@ pub fn build(b: *std.Build) void {
     const bench_step = b.step("install-bench-perf", "Build zig-out/bin/bench-perf");
     bench_step.dependOn(&install_bench.step);
 
-    const bench_geom_exe = createDemoExe(
+    const bench_bvh_exe = createDemoExe(
         b,
         target,
         optimize,
         strip,
         build_options_module,
-        lagomath_module,
         feebee_module,
         .{
-            .step_name = "bench-geom",
-            .description = "Large-mesh Riley-style geometry BVH benchmark",
-            .source_path = "src/bench_geom.zig",
+            .step_name = "bench-bvh",
+            .description = "Large-mesh BVH build and traversal benchmark",
+            .source_path = "src/bench_bvh.zig",
         },
     );
-    const install_bench_geom = b.addInstallArtifact(bench_geom_exe, .{});
-    const bench_geom_step = b.step(
-        "install-bench-geom",
-        "Build zig-out/bin/bench-geom",
+    const install_bench_bvh = b.addInstallArtifact(bench_bvh_exe, .{});
+    const bench_bvh_step = b.step(
+        "install-bench-bvh",
+        "Build zig-out/bin/bench-bvh",
     );
-    bench_geom_step.dependOn(&install_bench_geom.step);
+    bench_bvh_step.dependOn(&install_bench_bvh.step);
+
+    const benches = [_]RunEntry{
+        .{
+            .step_name = "bench-fullraster",
+            .description = "Run the Riley-style fullraster benchmark",
+            .source_path = "src/bench_fullraster.zig",
+        },
+        .{
+            .step_name = "bench-geom",
+            .description = "Run the Riley-style geom benchmark",
+            .source_path = "src/bench_geom.zig",
+        },
+    };
+    const bench_bins_step = b.step(
+        "install-bench-bins",
+        "Install benchmark binaries under the selected prefix bin directory",
+    );
+    for (benches) |entry| {
+        const run_exe = createDemoExe(
+            b,
+            target,
+            optimize,
+            strip,
+            build_options_module,
+            feebee_module,
+            entry,
+        );
+        const run_cmd = b.addRunArtifact(run_exe);
+        run_cmd.addPassthruArgs();
+        const run_step = b.step(entry.step_name, entry.description);
+        run_step.dependOn(&run_cmd.step);
+
+        const install_artifact = addBenchInstallStep(
+            b,
+            target,
+            optimize,
+            strip,
+            build_options_module,
+            feebee_module,
+            entry,
+            options,
+        );
+        const install_step = b.step(
+            b.fmt("install-{s}", .{entry.step_name}),
+            b.fmt("Install the {s} benchmark executable", .{entry.step_name}),
+        );
+        install_step.dependOn(&install_artifact.step);
+        bench_bins_step.dependOn(&install_artifact.step);
+    }
 }
 
 fn lucaModule(
@@ -269,6 +383,65 @@ fn lucaModule(
     }).module("luca");
 }
 
+fn createInternalsModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    build_options_module: *std.Build.Module,
+    luca_module: *std.Build.Module,
+    enable_tinybvh: bool,
+) *std.Build.Module {
+    if (!enable_tinybvh) {
+        return b.createModule(.{
+            .root_source_file = b.path("src/feebee/zig/internals.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "build_options", .module = build_options_module },
+                .{ .name = "luca", .module = luca_module },
+            },
+        });
+    }
+
+    const tinybvh_mod = b.createModule(.{
+        .target = target,
+        .optimize = optimize,
+        .link_libcpp = true,
+    });
+    tinybvh_mod.addIncludePath(b.path("vendor/tinybvh"));
+    const cpp_flags: []const []const u8 = if (target.result.cpu.arch == .x86_64)
+        &.{ "-std=c++17", "-mavx2", "-mfma" }
+    else
+        &.{"-std=c++17"};
+    tinybvh_mod.addCSourceFile(.{
+        .file = b.path("vendor/tinybvh/tiny_bvh_c.cpp"),
+        .flags = cpp_flags,
+    });
+    const tinybvh_lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "tinybvh_c",
+        .root_module = tinybvh_mod,
+    });
+    const tinybvh_c_hdr = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/tinybvh/tiny_bvh_c.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const internals = b.createModule(.{
+        .root_source_file = b.path("src/feebee/zig/internals.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "build_options", .module = build_options_module },
+            .{ .name = "luca", .module = luca_module },
+            .{ .name = "tinybvh_c", .module = tinybvh_c_hdr.createModule() },
+        },
+    });
+    internals.linkLibrary(tinybvh_lib);
+    return internals;
+}
+
 fn createBuildOptionsModule(
     b: *std.Build,
     options: buildoptions.Options,
@@ -284,7 +457,6 @@ fn addTestRunStep(
     optimize: std.builtin.OptimizeMode,
     strip: bool,
     build_options_module: *std.Build.Module,
-    lagomath_module: *std.Build.Module,
     feebee_module: *std.Build.Module,
     entry: TestEntry,
 ) *std.Build.Step.Run {
@@ -295,8 +467,9 @@ fn addTestRunStep(
         .strip = strip,
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "lagomath", .module = lagomath_module },
             .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
         },
     });
     const test_exe = b.addTest(.{
@@ -312,7 +485,6 @@ fn createDemoExe(
     optimize: std.builtin.OptimizeMode,
     strip: bool,
     build_options_module: *std.Build.Module,
-    lagomath_module: *std.Build.Module,
     feebee_module: *std.Build.Module,
     entry: RunEntry,
 ) *std.Build.Step.Compile {
@@ -323,12 +495,68 @@ fn createDemoExe(
         .strip = strip,
         .imports = &.{
             .{ .name = "build_options", .module = build_options_module },
-            .{ .name = "lagomath", .module = lagomath_module },
             .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
         },
     });
     return b.addExecutable(.{
         .name = entry.step_name,
         .root_module = exe_mod,
     });
+}
+
+fn addBenchInstallStep(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    strip: bool,
+    build_options_module: *std.Build.Module,
+    feebee_module: *std.Build.Module,
+    entry: RunEntry,
+    options: buildoptions.Options,
+) *std.Build.Step.InstallArtifact {
+    const basename = std.fs.path.basename(entry.source_path);
+    const binary_name = benchmarkBinaryName(
+        b,
+        basename[0 .. basename.len - ".zig".len],
+        options,
+    );
+    const exe_mod = b.createModule(.{
+        .root_source_file = b.path(entry.source_path),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "build_options", .module = build_options_module },
+            .{ .name = "feebee", .module = feebee_module },
+            .{ .name = "feebee_internal", .module = feebee_module.import_table.get("feebee_internal").? },
+            .{ .name = "luca", .module = feebee_module.import_table.get("feebee_internal").?.import_table.get("luca").? },
+        },
+    });
+    const executable = b.addExecutable(.{
+        .name = binary_name,
+        .root_module = exe_mod,
+    });
+    return b.addInstallArtifact(executable, .{});
+}
+
+fn benchmarkBinaryName(
+    b: *std.Build,
+    base_name: []const u8,
+    options: buildoptions.Options,
+) []const u8 {
+    const precision = @tagName(options.precision);
+    const simd_tag = if (options.simd == .on) "simd" else "scalar";
+    const default_width = options.precision.defaultSimdVectorWidth();
+
+    if (options.simd_vector_width == 0 or
+        options.simd_vector_width == default_width)
+    {
+        return b.fmt("{s}_{s}_{s}", .{ base_name, precision, simd_tag });
+    }
+    return b.fmt(
+        "{s}_{s}_{s}_v{d}",
+        .{ base_name, precision, simd_tag, options.simd_vector_width },
+    );
 }

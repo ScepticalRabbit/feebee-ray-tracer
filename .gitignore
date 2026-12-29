@@ -72,6 +72,7 @@ maths/
 !gold/fast/**
 !gold/full/
 !gold/full/**
+!images/*.png
 
 # Misc
 *.swp
@@ -310,3 +311,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+/src/feebee/cython/feebee.c
+
+# Track Feebee's numerical basic gold. TIFF previews stay local.
+!gold/basic_feebee/
+!gold/basic_feebee/**/
+!gold/basic_feebee/**/*.fimg

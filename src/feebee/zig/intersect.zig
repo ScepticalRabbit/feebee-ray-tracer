@@ -6,13 +6,13 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 const std = @import("std");
-const lagomath = @import("lagomath");
+const luca = @import("luca");
+const lm = @import("luca").lagomath;
 const buildconfig = @import("buildconfig.zig");
 const F = buildconfig.F;
 const Vec2F = buildconfig.Vec2F;
 const Vec3F = buildconfig.Vec3F;
 const ray_mod = @import("ray.zig");
-const meshtypes = @import("meshtypes.zig");
 const types = @import("types.zig");
 const bvh = @import("bvh.zig");
 const tinycurvebvh = @import("tinycurvebvh.zig");
@@ -20,8 +20,6 @@ const tinybvh = @import("tinybvh.zig");
 const accel = @import("accel.zig");
 const bvh_simd = @import("bvh_simd.zig");
 const intersect_simd = @import("intersect_simd.zig");
-const shapefun = @import("shapefun.zig");
-const texsampler = @import("texsampler.zig");
 
 // --------------------------------------------------------------------------------------
 // Public Constants & Public Types
@@ -45,11 +43,11 @@ pub const RaySlabData = struct {
     t_hi: F,
 };
 
-pub fn ElemKernel(comptime elem_type: meshtypes.ElementType, comptime BlasT: type) type {
+pub fn ElemKernel(comptime elem_type: luca.MeshType, comptime BlasT: type) type {
     const HitT = ClosestHit(BlasT);
     return struct {
-        pub const element_type: meshtypes.ElementType = elem_type;
-        pub const nodes_num: usize = elem_type.nodesPerElem();
+        pub const element_type: luca.MeshType = elem_type;
+        pub const nodes_num: usize = elem_type.getNodesNum();
         pub const coords_per_elem: usize = nodes_num * types.node_coords_dim;
         pub const is_curved: bool = (elem_type == .tri6 or
             elem_type == .quad8 or
@@ -69,7 +67,7 @@ pub fn ElemKernel(comptime elem_type: meshtypes.ElementType, comptime BlasT: typ
             best_hit: *HitT,
         ) void {
             switch (elem_type) {
-                .tri3 => intersectTri3Closest(
+                .tri3, .tri3opt => intersectTri3Closest(
                     BlasT,
                     ray,
                     mesh_blas,
@@ -151,35 +149,35 @@ const newton_iter_max: usize = 30;
 const guess_damping_alpha: F = 0.90;
 
 const uv_nodes_quad8 = [8]Vec2F{
-    lagomath.initVec2(F, -1.0, -1.0),
-    lagomath.initVec2(F, 1.0, -1.0),
-    lagomath.initVec2(F, 1.0, 1.0),
-    lagomath.initVec2(F, -1.0, 1.0),
-    lagomath.initVec2(F, 0.0, -1.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, -1.0, 0.0),
+    lm.initVec2(F, -1.0, -1.0),
+    lm.initVec2(F, 1.0, -1.0),
+    lm.initVec2(F, 1.0, 1.0),
+    lm.initVec2(F, -1.0, 1.0),
+    lm.initVec2(F, 0.0, -1.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, -1.0, 0.0),
 };
 
 const uv_nodes_quad9 = [9]Vec2F{
-    lagomath.initVec2(F, -1.0, -1.0),
-    lagomath.initVec2(F, 1.0, -1.0),
-    lagomath.initVec2(F, 1.0, 1.0),
-    lagomath.initVec2(F, -1.0, 1.0),
-    lagomath.initVec2(F, 0.0, -1.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, -1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 0.0),
+    lm.initVec2(F, -1.0, -1.0),
+    lm.initVec2(F, 1.0, -1.0),
+    lm.initVec2(F, 1.0, 1.0),
+    lm.initVec2(F, -1.0, 1.0),
+    lm.initVec2(F, 0.0, -1.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, -1.0, 0.0),
+    lm.initVec2(F, 0.0, 0.0),
 };
 
 const uv_nodes_tri6 = [6]Vec2F{
-    lagomath.initVec2(F, 0.0, 0.0),
-    lagomath.initVec2(F, 1.0, 0.0),
-    lagomath.initVec2(F, 0.0, 1.0),
-    lagomath.initVec2(F, 0.5, 0.0),
-    lagomath.initVec2(F, 0.5, 0.5),
-    lagomath.initVec2(F, 0.0, 0.5),
+    lm.initVec2(F, 0.0, 0.0),
+    lm.initVec2(F, 1.0, 0.0),
+    lm.initVec2(F, 0.0, 1.0),
+    lm.initVec2(F, 0.5, 0.0),
+    lm.initVec2(F, 0.5, 0.5),
+    lm.initVec2(F, 0.0, 0.5),
 };
 
 const edge_nodes_quad = [4][3]usize{
@@ -204,8 +202,8 @@ pub inline fn initRaySlabData(ray: ray_mod.Ray) RaySlabData {
     const inv_y = safeInvDir(ray.direction.vec[1]);
     const inv_z = safeInvDir(ray.direction.vec[2]);
     return .{
-        .inv_dir = lagomath.initVec3(F, inv_x, inv_y, inv_z),
-        .neg_orig_inv_dir = lagomath.initVec3(
+        .inv_dir = lm.initVec3(F, inv_x, inv_y, inv_z),
+        .neg_orig_inv_dir = lm.initVec3(
             F,
             -ray.origin.vec[0] * inv_x,
             -ray.origin.vec[1] * inv_y,
@@ -256,14 +254,14 @@ pub inline fn buildRayProjectionBasis(ray: ray_mod.Ray) RayProjectionBasis {
     const ez_z = ez.vec[2];
     if (@abs(ez_x) < 0.9) {
         const inv_len: F = 1.0 / @sqrt(ez_y * ez_y + ez_z * ez_z);
-        const ex = lagomath.initVec3(F, 0.0, ez_z * inv_len, -ez_y * inv_len);
+        const ex = lm.initVec3(F, 0.0, ez_z * inv_len, -ez_y * inv_len);
         return .{
             .ex = ex,
             .ey = ray_mod.vec3Cross(ez, ex),
         };
     } else {
         const inv_len: F = 1.0 / @sqrt(ez_x * ez_x + ez_z * ez_z);
-        const ex = lagomath.initVec3(F, -ez_z * inv_len, 0.0, ez_x * inv_len);
+        const ex = lm.initVec3(F, -ez_z * inv_len, 0.0, ez_x * inv_len);
         return .{
             .ex = ex,
             .ey = ray_mod.vec3Cross(ez, ex),
@@ -313,7 +311,7 @@ inline fn intersectTri3Closest(
     const bary_w = 1.0 - bary_u - bary_v;
     best_hit.* = .{
         .t = t_val,
-        .interp_coords = lagomath.initVec3(F, bary_w, bary_u, bary_v),
+        .interp_coords = lm.initVec3(F, bary_w, bary_u, bary_v),
         .geometric_normal = ray_mod.vec3Cross(edge0, edge2),
         .mesh_blas = mesh_blas,
         .elem_idx = elem_idx,
@@ -349,10 +347,11 @@ inline fn intersectQuad4Closest(
 
     const edge_left = corner_tl.sub(corner_bl);
     const edge_right = corner_tr.sub(corner_br);
+    const edge_bottom = corner_br.sub(corner_bl);
     const edge_top = corner_tr.sub(corner_tl);
 
     const quad_normal = ray_mod.vec3Cross(
-        corner_br.sub(corner_bl),
+        edge_bottom,
         corner_tl.sub(corner_tr),
     );
     const rel_bl = corner_bl.sub(ray.origin);
@@ -363,22 +362,26 @@ inline fn intersectQuad4Closest(
     const b_coef = ray_mod.vec3Dot(ray_mod.vec3Cross(rel_br, ray.direction), edge_right) -
         (a_coef + c_coef);
     const disc_sq = b_coef * b_coef - 4.0 * a_coef * c_coef;
-    if (disc_sq <= eps) {
+    if (disc_sq < 0.0) {
         return;
     }
     const disc = @sqrt(disc_sq);
 
     var root_u1: F = -1.0;
     var root_u2: F = -1.0;
-    if (@abs(c_coef) < eps) {
-        if (@abs(b_coef) >= eps) {
+    const coef_scale = @max(@abs(a_coef), @abs(b_coef));
+    if (coef_scale == 0.0 and c_coef == 0.0) {
+        return;
+    }
+    if (@abs(c_coef) <= eps * coef_scale) {
+        if (@abs(b_coef) > 0.0) {
             root_u1 = -a_coef / b_coef;
         }
     } else {
         const signed_disc: F = if (b_coef >= 0.0) disc else -disc;
         const tmp_root = (-b_coef - signed_disc) * 0.5;
         root_u1 = tmp_root / c_coef;
-        if (@abs(tmp_root) >= eps) {
+        if (@abs(tmp_root) > 0.0) {
             root_u2 = a_coef / tmp_root;
         }
     }
@@ -393,11 +396,12 @@ inline fn intersectQuad4Closest(
         const pb = vec3Lerp(edge_left, edge_right, root_u1);
         const n_vec = ray_mod.vec3Cross(ray.direction, pb);
         const det = ray_mod.vec3NormSq(n_vec);
-        if (det > eps) {
+        const pb_sq = ray_mod.vec3NormSq(pb);
+        if (det > 1.0e-18 * pb_sq) {
             const n_cross = ray_mod.vec3Cross(n_vec, pa);
             const t1 = ray_mod.vec3Dot(n_cross, pb) / det;
             const v_num = ray_mod.vec3Dot(n_cross, ray.direction);
-            if (t1 > eps and t1 < local_best_t and v_num >= 0.0 and det >= v_num) {
+            if (t1 > 0.0 and t1 < local_best_t and v_num >= 0.0 and det >= v_num) {
                 local_best_t = t1;
                 best_u = root_u1;
                 best_v = v_num / det;
@@ -411,11 +415,12 @@ inline fn intersectQuad4Closest(
         const pb = vec3Lerp(edge_left, edge_right, root_u2);
         const n_vec = ray_mod.vec3Cross(ray.direction, pb);
         const det = ray_mod.vec3NormSq(n_vec);
-        if (det > eps) {
+        const pb_sq = ray_mod.vec3NormSq(pb);
+        if (det > 1.0e-18 * pb_sq) {
             const n_cross = ray_mod.vec3Cross(n_vec, pa);
             const t2 = ray_mod.vec3Dot(n_cross, pb) / det;
             const v_num = ray_mod.vec3Dot(n_cross, ray.direction);
-            if (t2 > eps and t2 < local_best_t and v_num >= 0.0 and det >= v_num) {
+            if (t2 > 0.0 and t2 < local_best_t and v_num >= 0.0 and det >= v_num) {
                 local_best_t = t2;
                 best_u = root_u2;
                 best_v = v_num / det;
@@ -428,13 +433,11 @@ inline fn intersectQuad4Closest(
         return;
     }
 
-    // Stage 1 parity note: matches C++ rtrayintersection.cpp line 253 verbatim
-    // (`edge_left` instead of `edge_bottom`; logged in `logs/bugs_cpp.md`).
-    const du = vec3Lerp(edge_left, edge_top, best_v);
+    const du = vec3Lerp(edge_bottom, edge_top, best_v);
     const dv = vec3Lerp(edge_left, edge_right, best_u);
     best_hit.* = .{
         .t = local_best_t,
-        .interp_coords = lagomath.initVec3(
+        .interp_coords = lm.initVec3(
             F,
             2.0 * best_u - 1.0,
             2.0 * best_v - 1.0,
@@ -488,7 +491,7 @@ pub fn intersectCurvedElem(
     var converged = false;
 
     for (0..newton_iter_max) |_| {
-        const eval = shapefun.evalSurfAndJacobian(N, gh.vec[0], gh.vec[1], &nodes);
+        const eval = luca.shapefun.evalSurfAndJacobian(N, gh.vec[0], gh.vec[1], &nodes);
         const resid = ray.origin.add(ray.direction.mulScal(t_val)).sub(eval.point);
 
         if (ray_mod.vec3NormSq(resid) < res_tol_sq) {
@@ -522,16 +525,13 @@ pub fn intersectCurvedElem(
     }
 
     const interp = switch (N) {
-        6 => lagomath.initVec3(
+        6 => lm.initVec3(
             F,
             out_gh.vec[0],
             out_gh.vec[1],
             1.0 - out_gh.vec[0] - out_gh.vec[1],
         ),
-        8 => lagomath.initVec3(F, out_gh.vec[0], out_gh.vec[1], 0.0),
-        // Stage 1 parity note: matches C++ rtrayintersection.cpp line 947 verbatim
-        // (`eta + 1.0`; logged in `logs/bugs_cpp.md`).
-        9 => lagomath.initVec3(F, out_gh.vec[0], out_gh.vec[1] + 1.0, 0.0),
+        8, 9 => lm.initVec3(F, out_gh.vec[0], out_gh.vec[1], 0.0),
         else => @compileError("Unsupported curved element node count"),
     };
 
@@ -545,8 +545,7 @@ pub fn intersectCurvedElem(
 pub fn intersectTlas(
     ray: ray_mod.Ray,
     scene_tlas: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     const BlasT = std.meta.Child(@TypeOf(scene_tlas.blases));
@@ -634,8 +633,7 @@ pub fn intersectTlas(
                 return finalizeClosestHit(
                     ray,
                     best_hit,
-                    shading,
-                    sampler_type,
+                    render_format,
                     hit_out,
                 );
             }
@@ -652,8 +650,7 @@ pub fn intersectTlas(
 noinline fn finalizeClosestHit(
     ray: ray_mod.Ray,
     best_hit: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     const win_blas = best_hit.mesh_blas orelse return false;
@@ -664,8 +661,7 @@ noinline fn finalizeClosestHit(
                     ray,
                     sub_blas,
                     best_hit,
-                    shading,
-                    sampler_type,
+                    render_format,
                     hit_out,
                 );
             },
@@ -675,8 +671,7 @@ noinline fn finalizeClosestHit(
         ray,
         win_blas,
         best_hit,
-        shading,
-        sampler_type,
+        render_format,
         hit_out,
     );
 }
@@ -685,8 +680,7 @@ fn finalizeClosestHitConcrete(
     ray: ray_mod.Ray,
     win_blas: anytype,
     best_hit: anytype,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) bool {
     hit_out.t = best_hit.t;
@@ -695,19 +689,14 @@ fn finalizeClosestHitConcrete(
     hit_out.normal_surface = best_hit.geometric_normal;
     hit_out.emission = Vec3F.initZeros();
     hit_out.material = win_blas.material;
-    hit_out.object_type = win_blas.object_type;
     hit_out.hit_blas_idx = win_blas.blas_idx;
-    hit_out.hit_blas_priority = win_blas.priority;
-    hit_out.refractive_index = win_blas.refractive_index;
-    hit_out.thickness = win_blas.thickness;
     switch (win_blas.element_type) {
         inline else => |elem_type| overwriteHitElem(
-            elem_type.nodesPerElem(),
+            elem_type.getNodesNum(),
             @TypeOf(win_blas.*),
             win_blas,
             best_hit.elem_idx,
-            shading,
-            sampler_type,
+            render_format,
             hit_out,
         ),
     }
@@ -1002,15 +991,17 @@ fn barycentricTest2D(
     const d21 = v2.dot(v1);
 
     const denom = d00 * d11 - d01 * d01;
-    if (@abs(denom) < 1.0e-12) {
+    const scale = d00 * d11;
+    if (scale == 0.0 or @abs(denom) <= 1.0e-12 * scale) {
         return false;
     }
 
     const bv = (d11 * d20 - d01 * d21) / denom;
     const bw = (d00 * d21 - d01 * d20) / denom;
     const bu = 1.0 - bv - bw;
-    bary_out.* = lagomath.initVec3(F, bu, bv, bw);
-    return (bu >= 0.0) and (bv >= 0.0) and (bw >= 0.0);
+    bary_out.* = lm.initVec3(F, bu, bv, bw);
+    const bary_eps: F = -1.0e-12;
+    return (bu >= bary_eps) and (bv >= bary_eps) and (bw >= bary_eps);
 }
 
 fn findElementDiagonal(comptime N: usize, nodes: *const [N]Vec3F) F {
@@ -1032,7 +1023,7 @@ fn evaluateSurface(
     eta: F,
     nodes: *const [N]Vec3F,
 ) Vec3F {
-    const weights = shapefun.shapeWeights(N, xi, eta);
+    const weights = luca.shapefun.shapeWeights(N, xi, eta);
     var pt = Vec3F.initZeros();
     for (0..N) |ii| {
         pt = pt.add(nodes[ii].mulScal(weights[ii]));
@@ -1114,7 +1105,7 @@ fn computeInitialGuess(
     var proj: [N]Vec2F = undefined;
     for (0..N) |ii| {
         const rel = nodes[ii].sub(ray.origin);
-        proj[ii] = lagomath.initVec2(F, rel.dot(basis.ex), rel.dot(basis.ey));
+        proj[ii] = lm.initVec2(F, rel.dot(basis.ex), rel.dot(basis.ey));
     }
 
     const winding = computeWinding(N, &proj);
@@ -1166,7 +1157,7 @@ fn computeInitialGuess(
         &hull,
         &hull_uv,
         &hull_count,
-        1.0e-10 * @max(diagonal, @as(F, 1.0)),
+        1.0e-10 * diagonal,
     );
 
     if (hull_count < 3) {
@@ -1212,14 +1203,15 @@ fn computeInitialGuess(
 fn solveLinear3x3Cols(col0: Vec3F, col1: Vec3F, col2: Vec3F, rhs: Vec3F) ?Vec3F {
     const c1_x_c2 = ray_mod.vec3Cross(col1, col2);
     const det = col0.dot(c1_x_c2);
-    if (@abs(det) < eps_sub_det) {
+    const c1_x_c2_norm = ray_mod.vec3Norm(c1_x_c2);
+    if (c1_x_c2_norm == 0.0 or @abs(det) < eps_sub_det * c1_x_c2_norm) {
         return null;
     }
     const inv_det: F = 1.0 / det;
     const x0 = rhs.dot(c1_x_c2) * inv_det;
     const x1 = rhs.dot(ray_mod.vec3Cross(col2, col0)) * inv_det;
     const x2 = rhs.dot(ray_mod.vec3Cross(col0, col1)) * inv_det;
-    return lagomath.initVec3(F, x0, x1, x2);
+    return lm.initVec3(F, x0, x1, x2);
 }
 
 fn overwriteHitElem(
@@ -1227,10 +1219,17 @@ fn overwriteHitElem(
     comptime BlasT: type,
     mesh_blas: *const BlasT,
     elem_idx: usize,
-    shading: types.ShadingType,
-    sampler_type: types.TextureSampler,
+    render_format: luca.RenderFormat,
     hit_out: *types.HitRecord,
 ) void {
+    const xi: F = if (N == 3)
+        hit_out.elem_interp_coords.vec[1]
+    else
+        hit_out.elem_interp_coords.vec[0];
+    const eta: F = if (N == 3)
+        hit_out.elem_interp_coords.vec[2]
+    else
+        hit_out.elem_interp_coords.vec[1];
     const weights: [N]F = if (N == 3)
         .{
             hit_out.elem_interp_coords.vec[0],
@@ -1238,67 +1237,80 @@ fn overwriteHitElem(
             hit_out.elem_interp_coords.vec[2],
         }
     else
-        shapefun.shapeWeights(
-            N,
-            hit_out.elem_interp_coords.vec[0],
-            hit_out.elem_interp_coords.vec[1],
-        );
+        luca.shapefun.shapeWeights(N, xi, eta);
 
-    switch (mesh_blas.surface_type) {
-        .solid_color => {
-            const col_base = elem_idx * types.node_coords_dim;
-            hit_out.face_color = Vec3F.initSlice(
-                mesh_blas.leaf_attrs[col_base .. col_base + 3],
-            );
+    switch (mesh_blas.normal_type) {
+        .none => {
+            hit_out.normal_shading = hit_out.normal_surface;
         },
-        .texture => {
-            const uv_base = elem_idx * N * types.uv_coords_dim;
-            var uv_acc = Vec2F.initZeros();
-            for (0..N) |nn| {
-                const u_val = mesh_blas.leaf_attrs[uv_base + nn * 2 + 0];
-                const v_val = mesh_blas.leaf_attrs[uv_base + nn * 2 + 1];
-                uv_acc.vec[0] += weights[nn] * u_val;
-                uv_acc.vec[1] += weights[nn] * v_val;
+        .exact => {
+            if (N == 4) {
+                const coord_base = elem_idx * N * types.node_coords_dim;
+                var node_coords: [N]Vec3F = undefined;
+                for (0..N) |nn| {
+                    node_coords[nn] = Vec3F.initSlice(
+                        mesh_blas.leaf_coords[coord_base + nn * 3 .. coord_base + nn * 3 + 3],
+                    );
+                }
+                const jac = luca.shapefun.faceJacobian(N, xi, eta, &node_coords);
+                hit_out.normal_shading = ray_mod.vec3Cross(jac.d_xi, jac.d_eta);
+            } else {
+                hit_out.normal_shading = hit_out.normal_surface;
             }
-            hit_out.face_color = texsampler.sampleTexture(
-                sampler_type,
-                mesh_blas.texture,
-                uv_acc,
-            );
+        },
+        .avg, .angle_avg => {
+            const norm_base = elem_idx * 3 * N;
+            var nx: F = 0.0;
+            var ny: F = 0.0;
+            var nz: F = 0.0;
+            inline for (0..N) |nn| {
+                const w_val = weights[nn];
+                nx += w_val * mesh_blas.leaf_normals[norm_base + 0 * N + nn];
+                ny += w_val * mesh_blas.leaf_normals[norm_base + 1 * N + nn];
+                nz += w_val * mesh_blas.leaf_normals[norm_base + 2 * N + nn];
+            }
+            hit_out.normal_shading = lm.initVec3(F, nx, ny, nz);
         },
     }
 
-    if (shading == .flat) {
-        hit_out.normal_shading = hit_out.normal_surface;
-        return;
-    }
+    const role = std.meta.activeTag(render_format);
+    const num_ch: usize = @intCast(render_format.channels());
+    const hit_pt = luca.shadereval.HitEvalPoint(N){
+        .elem_idx = elem_idx,
+        .weights = weights,
+        .xi = xi,
+        .eta = eta,
+        .world_pos = hit_out.point_intersection.vec,
+        .normal = ray_mod.vec3StableNormalized(hit_out.normal_shading).vec,
+    };
 
-    if (shading == .angle_averaged or N == 3) {
-        const norm_base = elem_idx * N * types.node_coords_dim;
-        var norm_acc = Vec3F.initZeros();
-        for (0..N) |nn| {
-            const n_vec = Vec3F.initSlice(
-                mesh_blas.leaf_normals[norm_base + nn * 3 .. norm_base + nn * 3 + 3],
-            );
-            norm_acc = norm_acc.add(n_vec.mulScal(weights[nn]));
+    if (luca.shaderops.selectShader(
+        luca.shadertypes.ShaderMonoPrepared,
+        luca.shadertypes.ShaderPipePrepared,
+        &mesh_blas.shaders,
+        role,
+    )) |selected| {
+        switch (selected) {
+            .direct => |mono| {
+                hit_out.channels[0] = luca.shadereval.evalMonoHit(N, mono, hit_pt);
+            },
+            .pipe => |pipe| {
+                luca.shadereval.evalPipeHit(
+                    N,
+                    pipe,
+                    hit_pt,
+                    hit_out.channels[0..num_ch],
+                );
+            },
         }
-        hit_out.normal_shading = norm_acc;
-        return;
+    } else {
+        for (0..num_ch) |cc| {
+            hit_out.channels[cc] = 0.0;
+        }
     }
 
-    // Blended shading for non-TRI3 elements: compute exact face Jacobian normal.
-    const coord_base = elem_idx * N * types.node_coords_dim;
-    var node_coords: [N]Vec3F = undefined;
-    for (0..N) |nn| {
-        node_coords[nn] = Vec3F.initSlice(
-            mesh_blas.leaf_coords[coord_base + nn * 3 .. coord_base + nn * 3 + 3],
-        );
-    }
-    const jac = shapefun.faceJacobian(
-        N,
-        hit_out.elem_interp_coords.vec[0],
-        hit_out.elem_interp_coords.vec[1],
-        &node_coords,
-    );
-    hit_out.normal_shading = ray_mod.vec3Cross(jac.d_xi, jac.d_eta);
+    hit_out.face_color = if (render_format == .rgb)
+        lm.initVec3(F, hit_out.channels[0], hit_out.channels[1], hit_out.channels[2])
+    else
+        lm.initVec3(F, hit_out.channels[0], hit_out.channels[0], hit_out.channels[0]);
 }

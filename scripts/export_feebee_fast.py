@@ -551,6 +551,7 @@ def export_ex3f_fast() -> None:
         MaterialPresets.WATER, priority=1, reference_thickness=0.38
     )
 
+    speckle = image_grayscale(image_load(dataset.dic_pattern_5mpx_path()))
     plate = simdata_to_rtmesh(
         dataset.render_mechanical_3d_path(),
         target_size=0.28,
@@ -558,10 +559,10 @@ def export_ex3f_fast() -> None:
         world_position=centre,
         anchor=Anchor.CENTER,
     )
-    plate.set_colour(
-        np.array((0.85, 0.25, 0.25)),
-        material_type=EFeebeeMaterialType.DIFFUSE,
-    )
+    unwrapper = BlenderUnwrapper()
+    unwrapper.add_rtmesh(plate)
+    unwrapper.smart_unwrap()
+    plate.set_texture(speckle, material_type=EFeebeeMaterialType.DIFFUSE)
 
     scene = Scene()
     scene.add_camera(cam)
@@ -571,6 +572,7 @@ def export_ex3f_fast() -> None:
     cfg = FeebeeConfig(
         antialiasing_samples=4,
         scene_refractive_index=MaterialPresets.AIR.refractive_index,
+        texture_sampler=EFeebeeTextureSampler.BSPLINE,
         shading=EFeebeeShading.BLENDED,
         print_level=0,
     )

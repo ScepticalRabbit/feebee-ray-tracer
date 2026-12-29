@@ -15,7 +15,7 @@ SCENES_DIR = REPO_ROOT / "out" / "perf_vs_cpp" / "scenes"
 EX3C_DIR = REPO_ROOT / "data" / "full" / "ex3c_texture"
 OUT_DIR = REPO_ROOT / "out" / "perf_simd"
 ZIG_BENCH_PERF = REPO_ROOT / "zig-out" / "bin" / "bench-perf"
-ZIG_BENCH_GEOM = REPO_ROOT / "zig-out" / "bin" / "bench-geom"
+ZIG_BENCH_GEOM = REPO_ROOT / "zig-out" / "bin" / "bench-bvh"
 
 
 def ensure_t1_catmull_rom_scene() -> Path:
@@ -76,7 +76,7 @@ def build_zig_bins(build_flags: list[str]) -> None:
         "zig",
         "build",
         "install-bench-perf",
-        "install-bench-geom",
+        "install-bench-bvh",
         "-Doptimize=ReleaseFast",
         "-Dcpu=native",
         *build_flags,
