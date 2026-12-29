@@ -120,14 +120,6 @@ python -m feebee.pydemos.demo07_dof_stereo
 
 For developer installation, editable Zig forks with `luca-render` and `lagomath`, and running the full test suites, see [dev/README.md](./dev/README.md).
 
-## Contributors
-
-- Lloyd Fletcher ([ScepticalRabbit](https://github.com/ScepticalRabbit)), UK Atomic Energy Authority
-- Joel Hirst ([JoelPhys](https://github.com/JoelPhys)), UK Atomic Energy Authority
-- Wiera Bielajewa ([WieraB](https://github.com/WieraB)), UK Atomic Energy Authority
-- James Panayis ([james-panayis](https://github.com/james-panayis)), UK Atomic Energy Authority
-- Megan Sampson ([meganasampson](https://github.com/meganasampson)), UK Atomic Energy Authority
-
 ## Dedication
 
 Named for Feebee, and in memory of Riley, her sister and bondmate.
