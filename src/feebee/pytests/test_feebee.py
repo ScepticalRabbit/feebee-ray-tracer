@@ -7,9 +7,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
-from lagobind.toolchain import probe_zig_version, select_zig_runner
 import pytest
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[3]
@@ -27,6 +27,26 @@ DEMOS = (
     "demo07_dof_stereo",
     "demo08_ray_cast",
 )
+
+
+def _select_zig_runner():
+    zig = shutil.which("zig")
+    if zig is not None:
+        return [zig]
+    try:
+        import ziglang  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Zig not found on PATH and 'ziglang' is not installed."
+        ) from exc
+    return [sys.executable, "-m", "ziglang"]
+
+
+def _probe_zig_version(runner):
+    return subprocess.check_output(
+        [*runner, "version"],
+        text=True,
+    ).strip()
 
 
 def _expected_images(name):
@@ -68,7 +88,7 @@ def _zig_sources_sha(command, version, forks):
 
 @pytest.fixture(scope="session")
 def ensure_zig_demo_renders(pytestconfig):
-    runner = select_zig_runner()
+    runner = _select_zig_runner()
     targets = [name.replace("_", "-") for name in DEMOS]
     forks = [
         (ROOT / path).resolve()
@@ -79,7 +99,11 @@ def ensure_zig_demo_renders(pytestconfig):
         *runner, "build", *targets, *BUILD_OPTIONS,
         *(f"--fork={path}" for path in forks),
     ]
-    signature = _zig_sources_sha(command, probe_zig_version(runner), forks)
+    signature = _zig_sources_sha(
+        command,
+        _probe_zig_version(runner),
+        forks,
+    )
     expected = {demo: _expected_images(demo) for demo in DEMOS}
     cached = pytestconfig.cache.get("feebee/zig_demos", {})
     cache_dir = pytestconfig.cache.mkdir("feebee_zig_demos")
