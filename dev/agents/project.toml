@@ -1,0 +1,65 @@
+[project]
+name = "Feebee"
+summary = "High-performance native Zig 0.17.1 ray tracer with lagobind/Python bindings for scientific camera simulation and digital image correlation (DIC)."
+docs = ["README.md", "dev/README.md"]
+
+[workflow]
+note = "Default to Stage 1. Never advance stages without explicit user direction; passing tests or finishing a feature does not authorise binding propagation or cross-repo edits."
+
+[[workflow.stages]]
+name = "Stage 1 — Zig ray tracer development (default)"
+summary = "Develop and refactor native Zig types, BVH/intersection/shading kernels, and focused tests; expose user-facing Zig API through `feebee.zig` and keep bindings untouched."
+commands = [
+    "zig fmt --check build.zig build.zig.zon src",
+    "zig build test-unit",
+    "zig build test-verif -Doptimize=ReleaseSafe",
+    "zig build test-basic -Doptimize=ReleaseSafe",
+]
+
+[[workflow.stages]]
+name = "Stage 2 — Consolidation and full verification"
+summary = "Enter only on explicit user request; run full parity suites in ReleaseSafe (`f64`, SIMD on/off) and compile-check demos."
+commands = [
+    "zig build test-fast -Doptimize=ReleaseSafe",
+    "zig build test-full -Doptimize=ReleaseSafe",
+    "zig build demos-check -Doptimize=Debug -Dprecision=f64 -Dsimd=on",
+]
+
+[[workflow.stages]]
+name = "Stage 3 — Language bindings and integration"
+summary = "Enter only after explicit user approval; update `src/feebee/zig/c_feebee.zig`, regenerate via `lagobind gen`, and run Python parity tests."
+commands = [
+    "lagobind gen",
+    "python -m pytest src/feebee/pytests -s",
+]
+
+[[commands]]
+title = "Editable sibling development (with local luca-render & lagomath)"
+commands = [
+    "./zigdev.sh test-unit",
+    "zig build --fork=../lagomath --fork=../luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on",
+]
+
+[[rules]]
+id = "FEEBEE-001"
+priority = "mandatory"
+instruction = "Respect dependency boundaries: depend on `luca` (`@import(\"luca\")`) and access `lagomath` through `luca` rather than declaring a direct `lagomath` dependency in `build.zig.zon`. Use `./zigdev.sh` (or `--fork` / `FEEBEE_ZIG_FORKS`) for editable sibling dev."
+compact = "Depend on `luca` and access `lagomath` through `luca` (no direct `lagomath` dep); use `./zigdev.sh` for sibling dev."
+
+[[rules]]
+id = "FEEBEE-002"
+priority = "mandatory"
+instruction = "Separate scene preparation and BVH/acceleration-structure construction from rendering; keep ray generation, traversal, intersection, and shading allocation-free with bounded traversal stacks that never silently overflow or drop hits."
+compact = "Separate scene/BVH prep from allocation-free ray traversal/intersection/shading; never silently overflow traversal stacks."
+
+[[rules]]
+id = "FEEBEE-003"
+priority = "mandatory"
+instruction = "Preserve ray-tracing numerical contracts (geometry, camera conventions, ray parameterisation, hit selection, higher-order element interpolation, nested refraction, shading) and subsystem boundaries across geometry, BVH, intersection, shading, and orchestration."
+compact = "Preserve ray-tracing contracts (geometry, camera, ray params, hit selection, interpolation, refraction) and subsystem boundaries."
+
+[[rules]]
+id = "FEEBEE-004"
+priority = "mandatory"
+instruction = "Work within documented run-and-done simulation assumptions; treat C++ Feebee and Blender as read-only behavioural/benchmark references without modifying pyvale or silently regenerating `gold/basic_feebee/`."
+compact = "Work within run-and-done assumptions; treat C++ Feebee/Blender as read-only references and never silently regenerate `gold/basic_feebee/`."
