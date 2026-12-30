@@ -148,15 +148,11 @@ pub fn cameraFromView(
     };
 }
 
-/// Load a legacy C++ Feebee `.fimg` file (`FIMG64\n<H> <W> <C>\n<interleaved f64>`).
-pub fn loadLegacyFIMG(
+/// Parse a legacy C++ Feebee `.fimg` buffer (`FIMG64\n<H> <W> <C>\n<interleaved f64>`).
+pub fn parseLegacyFIMG(
     outer_alloc: std.mem.Allocator,
-    io: std.Io,
-    path: []const u8,
+    bytes: []const u8,
 ) !LegacyFimg {
-    const bytes = try readAllFile(outer_alloc, io, path);
-    defer outer_alloc.free(bytes);
-
     const nl1 = std.mem.indexOfScalar(u8, bytes, '\n') orelse
         return error.InvalidFimgHeader;
     const magic = std.mem.trimEnd(u8, bytes[0..nl1], "\r");
@@ -184,8 +180,12 @@ pub fn loadLegacyFIMG(
     const payload = bytes[nl1 + 1 + nl2_rel + 1 ..];
     const count = height * width * channels;
     const elem_bytes: usize = if (is_f64) 8 else 4;
-    if (payload.len < count * elem_bytes) {
+    const expected_bytes = count * elem_bytes;
+    if (payload.len < expected_bytes) {
         return error.TruncatedFimgPayload;
+    }
+    if (payload.len != expected_bytes) {
+        return error.UnexpectedFimgPayloadSize;
     }
 
     const data = try outer_alloc.alloc(F, count);
@@ -211,6 +211,17 @@ pub fn loadLegacyFIMG(
         .width = width,
         .channels = channels,
     };
+}
+
+/// Load a legacy C++ Feebee `.fimg` file (`FIMG64\n<H> <W> <C>\n<interleaved f64>`).
+pub fn loadLegacyFIMG(
+    outer_alloc: std.mem.Allocator,
+    io: std.Io,
+    path: []const u8,
+) !LegacyFimg {
+    const bytes = try readAllFile(outer_alloc, io, path);
+    defer outer_alloc.free(bytes);
+    return parseLegacyFIMG(outer_alloc, bytes);
 }
 
 /// Save an interleaved `[row][col][chan]` float slice in legacy C++ Feebee `.fimg` format

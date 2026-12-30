@@ -936,3 +936,26 @@ test "tinycurvebvh matches tinybvh C node count on tri3 grid" {
     const tc_raw = std.mem.sliceAsBytes(tc_blas.bvh4_flat);
     try std.testing.expectEqual(tb_raw.len, tc_raw.len);
 }
+
+test "parseLegacyFIMG validates exact payload size" {
+    const alloc = std.testing.allocator;
+    const header = "FIMG64\n1 1 1\n";
+    var buf: [header.len + 9]u8 = undefined;
+    @memcpy(buf[0..header.len], header);
+    std.mem.writeInt(u64, buf[header.len..][0..8], @bitCast(@as(f64, 0.7)), .little);
+    buf[header.len + 8] = '\r';
+
+    var parsed = try internals.benchio.parseLegacyFIMG(alloc, buf[0 .. header.len + 8]);
+    defer parsed.deinit(alloc);
+    try std.testing.expectEqual(@as(usize, 1), parsed.data.len);
+    try std.testing.expectApproxEqAbs(@as(F, 0.7), parsed.data[0], 1.0e-6);
+
+    try std.testing.expectError(
+        error.TruncatedFimgPayload,
+        internals.benchio.parseLegacyFIMG(alloc, buf[0 .. header.len + 7]),
+    );
+    try std.testing.expectError(
+        error.UnexpectedFimgPayloadSize,
+        internals.benchio.parseLegacyFIMG(alloc, &buf),
+    );
+}

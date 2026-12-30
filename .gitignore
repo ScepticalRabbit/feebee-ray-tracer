@@ -17,6 +17,7 @@ bin/
 .*
 .*/
 !.gitignore
+!.gitattributes
 !.github/
 !.zenodo.json
 
