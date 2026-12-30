@@ -17,6 +17,7 @@ bin/
 .*
 .*/
 !.gitignore
+!.gitattributes
 !.github/
 !.zenodo.json
 
@@ -318,3 +319,4 @@ __marimo__/
 !gold/basic_feebee/
 !gold/basic_feebee/**/
 !gold/basic_feebee/**/*.fimg
+AGENTS.override.md

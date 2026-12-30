@@ -1,0 +1,10 @@
+# Binary data and reference images must never undergo line-ending conversion.
+*.fimg binary
+*.bin binary
+*.bmp binary
+*.png binary
+*.tif binary
+*.tiff binary
+
+# Shell scripts must keep LF line endings on all platforms.
+*.sh text eol=lf

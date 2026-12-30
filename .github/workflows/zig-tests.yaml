@@ -16,8 +16,8 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
     runs-on: ${{ matrix.os }}
-    # Allow generous timeouts, especially for serial macOS runs (Zig + editable deps + Python).
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || matrix.os == 'ubuntu-latest' && 90 || 60 }}
+    # Allow generous timeouts once a runner is acquired.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || 180 }}
 
     steps:
       - uses: actions/checkout@v4
@@ -74,29 +74,71 @@ jobs:
             }
           }
 
-      # Everything below runs serially on the single macOS runner to avoid fan-out.
-      - name: Checkout sibling luca-render for editable check (macOS)
-        if: matrix.os == 'macos-latest'
+      # Pinned-dependency checks run inline on Ubuntu with isolated caches in $RUNNER_TEMP.
+      - name: Check pinned dependencies and dependency direction (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          if git grep -nE '(^[[:space:]]*\.lagomath[[:space:]]*=|@import\("lagomath"\)|\.(dependency|addImport)\("lagomath")' -- build.zig build.zig.zon src; then
+            echo 'Feebee must access Lagomath through Luca.'
+            exit 1
+          fi
+          export ZIG_LOCAL_PKG_DIR="$RUNNER_TEMP/feebee-pinned-packages"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/feebee-pinned-cache"
+          rm -rf "$ZIG_LOCAL_PKG_DIR" "$ZIG_GLOBAL_CACHE_DIR"
+          zig build python-library -Doptimize=Debug
+          zig build test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+          rm -rf "$ZIG_LOCAL_PKG_DIR" "$ZIG_GLOBAL_CACHE_DIR"
+
+      # Editable sibling dependency checks run inline on each OS runner to minimise runner acquisitions.
+      - name: Checkout sibling luca-render for editable check
         uses: actions/checkout@v4
         with:
           repository: Computer-Aided-Validation-Laboratory/luca-render
           ref: v2026.12.2
           path: _editable/luca-render
 
-      - name: Checkout sibling lagomath for editable check (macOS)
-        if: matrix.os == 'macos-latest'
+      - name: Checkout sibling lagomath for editable check
         uses: actions/checkout@v4
         with:
           repository: Computer-Aided-Validation-Laboratory/lagomath
           ref: v2026.12.1
           path: _editable/lagomath
 
-      - name: Check direct sibling overrides (macOS)
-        if: matrix.os == 'macos-latest'
-        run: |
-          zig build --fork=_editable/lagomath --fork=_editable/luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
-          rm -rf _editable
+      - name: Checkout feebee-ray-tracer sibling for zigdev.sh check (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/checkout@v4
+        with:
+          path: _editable/feebee-ray-tracer
 
+      - name: Check Linux zigdev.sh shortcut, transitive override, and missing checkout (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: _editable/feebee-ray-tracer
+        shell: bash
+        run: |
+          ./zigdev.sh test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+          printf '\ncomptime { @compileError("Feebee editable Lagomath sentinel"); }\n' >> ../lagomath/src/lagomath.zig
+          if ./zigdev.sh test-unit > "$RUNNER_TEMP/fork.log" 2>&1; then
+            echo 'The build did not see the Lagomath override.'
+            exit 1
+          fi
+          grep -F 'error: Feebee editable Lagomath sentinel' "$RUNNER_TEMP/fork.log"
+          mv ../lagomath ../lagomath-unavailable
+          if ./zigdev.sh test-unit > "$RUNNER_TEMP/missing.log" 2>&1; then
+            echo 'The shortcut accepted a missing checkout.'
+            exit 1
+          fi
+          grep -F 'Missing local dependency: ../lagomath/build.zig.zon' "$RUNNER_TEMP/missing.log"
+
+      - name: Check direct sibling overrides (Windows and macOS)
+        if: matrix.os != 'ubuntu-latest'
+        run: zig build --fork=_editable/lagomath --fork=_editable/luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
+
+      - name: Clean up editable sibling checkouts
+        shell: bash
+        run: rm -rf _editable
+
+      # Python build & parity runs serially on the single macOS runner to avoid fan-out.
       - name: Python setup (macOS)
         if: matrix.os == 'macos-latest'
         uses: actions/setup-python@v5
@@ -125,75 +167,3 @@ jobs:
       - name: Python run parity test suite (macOS)
         if: matrix.os == 'macos-latest'
         run: python -m pytest --pyargs feebee.pytests -s
-
-  pinned-dependencies:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-      - name: Use clean Zig dependency caches
-        shell: bash
-        run: |
-          echo "ZIG_LOCAL_PKG_DIR=$RUNNER_TEMP/feebee-pinned-packages" >> "$GITHUB_ENV"
-          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/feebee-pinned-cache" >> "$GITHUB_ENV"
-      - name: Enforce the dependency direction
-        shell: bash
-        run: |
-          if git grep -nE '(^[[:space:]]*\.lagomath[[:space:]]*=|@import\("lagomath"\)|\.(dependency|addImport)\("lagomath")' -- build.zig build.zig.zon src; then
-            echo 'Feebee must access Lagomath through Luca.'
-            exit 1
-          fi
-      - run: zig build python-library -Doptimize=Debug
-      - run: zig build test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
-
-  editable-dependencies:
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS editable dependency check runs serially in build_and_test.
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: feebee-ray-tracer
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: feebee-ray-tracer
-      - uses: actions/checkout@v4
-        with:
-          repository: Computer-Aided-Validation-Laboratory/luca-render
-          ref: v2026.12.2
-          path: luca-render
-      - uses: actions/checkout@v4
-        with:
-          repository: Computer-Aided-Validation-Laboratory/lagomath
-          ref: v2026.12.1
-          path: lagomath
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-      - name: Check the Linux shortcut and argument forwarding
-        if: matrix.os == 'ubuntu-latest'
-        run: ./zigdev.sh test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
-      - name: Check direct sibling overrides
-        if: matrix.os != 'ubuntu-latest'
-        run: zig build --fork=../lagomath --fork=../luca-render test-unit -Doptimize=Debug -Dprecision=f64 -Dsimd=on
-      - name: Check the transitive override and missing checkout
-        if: matrix.os == 'ubuntu-latest'
-        shell: bash
-        run: |
-          printf '\ncomptime { @compileError("Feebee editable Lagomath sentinel"); }\n' >> ../lagomath/src/lagomath.zig
-          if ./zigdev.sh test-unit > "$RUNNER_TEMP/fork.log" 2>&1; then
-            echo 'The build did not see the Lagomath override.'
-            exit 1
-          fi
-          grep -F 'error: Feebee editable Lagomath sentinel' "$RUNNER_TEMP/fork.log"
-          mv ../lagomath ../lagomath-unavailable
-          if ./zigdev.sh test-unit > "$RUNNER_TEMP/missing.log" 2>&1; then
-            echo 'The shortcut accepted a missing checkout.'
-            exit 1
-          fi
-          grep -F 'Missing local dependency: ../lagomath/build.zig.zon' "$RUNNER_TEMP/missing.log"
