@@ -1,15 +1,16 @@
 <h1 align="center">Feebee</h1>
 
-<p align="center"><strong>A high performance ray tracer for scientific camera simulation and digital image correlation.</strong></p>
+<p align="center"><strong>A high performance ray tracer for scientific camera simulation in Zig.</strong></p>
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white" alt="Zig version"></a>
-  <a href="https://github.com/Computer-Aided-Validation-Laboratory/feebee-ray-tracer/actions/workflows/zig-tests.yaml"><img src="https://img.shields.io/github/actions/workflow/status/Computer-Aided-Validation-Laboratory/feebee-ray-tracer/zig-tests.yaml?branch=main&label=zig-tests" alt="Zig Tests"></a>
-  <a href="https://github.com/Computer-Aided-Validation-Laboratory/feebee-ray-tracer/actions/workflows/python-package.yaml"><img src="https://img.shields.io/github/actions/workflow/status/Computer-Aided-Validation-Laboratory/feebee-ray-tracer/python-package.yaml?branch=main&label=python-tests" alt="Python Tests"></a>
-  <a href="https://github.com/Computer-Aided-Validation-Laboratory/feebee-ray-tracer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/Computer-Aided-Validation-Laboratory/feebee-ray-tracer" alt="MIT license"></a>
+  <a href="https://github.com/ScepticalRabbit/feebee-ray-tracer/actions/workflows/zig-tests.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/feebee-ray-tracer/zig-tests.yaml?label=zig-tests" alt="Zig Tests"></a>
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white" alt="Supported Python versions"></a>
+  <a href="https://github.com/ScepticalRabbit/feebee-ray-tracer/actions/workflows/python-package.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/feebee-ray-tracer/python-package.yaml?label=python-tests" alt="Python Tests"></a>
+  <a href="https://github.com/ScepticalRabbit/feebee-ray-tracer/blob/main/LICENSE"><img src="https://img.shields.io/github/license/ScepticalRabbit/feebee-ray-tracer" alt="MIT license"></a>
 </p>
 
-Feebee is an open-source ray tracer written in Zig for scientific camera simulation and digital image correlation (DIC). It supports higher-order finite element surfaces (`tri3`, `tri6`, `quad4`, `quad8`, and `quad9`), physically based materials and nested refraction, speckle texturing with B-spline interpolation, multi-frame deformation, and stereo/thin-lens camera models.
+Feebee is an open-source ray tracer written in Zig for scientific camera simulation and digital image correlation (DIC) uncertainty quantification (UQ). It supports higher-order finite element surfaces (`tri3`, `tri6`, `quad4`, `quad8`, and `quad9`), physically based materials and nested refraction, speckle texturing with B-spline interpolation, multi-frame deformation, and stereo/thin-lens camera models.
 
 Feebee's Zig core uses `comptime` specialisation, SIMD with `@Vector`, and multi-threaded BVH construction and rendering to keep the ray-tracing pipeline fast and direct. It is available as a Zig library and executable, a C-compatible ABI, and Python bindings backed by the compiled Zig library.
 
